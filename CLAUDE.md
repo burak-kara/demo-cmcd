@@ -32,3 +32,9 @@ handled in this repo, and listed under "Known limitations" in `docs/README.md`.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
 - The ClickHouse round-trip test is `#[ignore]`d: run it with the compose stack up
   (`docs/collector.md`, Development).
+
+## Rules
+
+- Target long-term maintainability: no hacks, no workarounds, no shortcuts. If a task is hard, ask for help or a design review.
+- Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic React. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
+- Write clean, readable, and maintainable code.

@@ -67,7 +67,7 @@ jobs:
       - run: go install github.com/google/addlicense@latest
       - name: Check license headers
         run: |
-          git ls-files '*.rs' '*.ts' '*.tsx' '*.sql' '*.yaml' '*.yml' \
+          git ls-files '*.rs' '*.ts' '*.tsx' '*.sql' '*.mjs' '*.yaml' '*.yml' \
             | grep -v '^vendor/' \
             | xargs addlicense -check -v -c "The MOQtail Authors" \
                 -ignore "**/vite*" -ignore "**/vitest*"
