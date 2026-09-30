@@ -14,20 +14,17 @@
  * limitations under the License.
  */
 
+import { resolveCmcdConfig, type CmcdConfig } from './config'
 import {
   CMCD_EVENT_TYPE,
-  CmcdReporter,
   EVENT_TIMELINE_MIME_TYPE,
   EVENT_TIMELINE_PACKAGING,
-  resolveCmcdConfig,
-  type CMSFPublishTrack,
-  type CmcdConfig,
   type CmcdEvent,
   type CmcdKey,
-  type CmcdPlayerSnapshot,
-  type CmcdReportData,
-  type CmcdTimelineRecord,
-} from '@demo-cmcd/cmcd';
+} from './keys'
+import { CmcdReporter, type CmcdPlayerSnapshot, type CmcdReportData } from './reporter'
+import type { CmcdTimelineRecord } from './timeline'
+import type { CMSFPublishTrack } from '@demo-cmcd/msf'
 import {
   AuthorizationToken,
   FullTrackName,
@@ -40,26 +37,26 @@ import {
   PublishPublication,
   RequestError,
   type Track,
-} from 'moqtail';
-import { logger } from './logger';
+  logger,
+} from 'moqtail'
 
 /** Namespace prefix under which this app publishes and monitors CMCD tracks. */
-export const CMCD_NAMESPACE_PREFIX = 'cmcd';
+export const CMCD_NAMESPACE_PREFIX = 'cmcd'
 
 /** Priority of CMCD objects: below media (1) and catalog (0). */
-const CMCD_PUBLISHER_PRIORITY = 2;
+const CMCD_PUBLISHER_PRIORITY = 2
 
 /** How long connecting, and then the PUBLISH round trip, may each take before a target fails. */
-const CMCD_START_TIMEOUT_MS = 10_000;
+const CMCD_START_TIMEOUT_MS = 10_000
 
 /** How long stopping waits for a publication to write its last group before PUBLISH_DONE. */
-const CMCD_END_TIMEOUT_MS = 6_000;
+const CMCD_END_TIMEOUT_MS = 6_000
 
 /** How often stopping checks whether the last group has been written. */
-const WRITE_POLL_MS = 20;
+const WRITE_POLL_MS = 20
 
 /** Groups kept while a target is not publishing yet; older ones are dropped first. */
-const MAX_BACKLOG_GROUPS = 64;
+const MAX_BACKLOG_GROUPS = 64
 
 /** Default report configuration used by the Publish tab and the `?cmcd=1` fallback. */
 export const DEFAULT_CMCD_CONFIG = {
@@ -90,7 +87,7 @@ export const DEFAULT_CMCD_CONFIG = {
     'tb',
     'tbl',
   ],
-} satisfies CmcdConfig & { events: CmcdEvent[]; enabledKeys: CmcdKey[] };
+} satisfies CmcdConfig & { events: CmcdEvent[]; enabledKeys: CmcdKey[] }
 
 /**
  * Publish track that asks each viewer to report CMCD for `contentNamespace`
@@ -104,7 +101,7 @@ export function cmcdPublishTrack(
   depends: string[],
   connectionUri?: string,
 ): CMSFPublishTrack {
-  const uri = connectionUri?.trim();
+  const uri = connectionUri?.trim()
   return {
     namespace: `${CMCD_NAMESPACE_PREFIX}/${contentNamespace}`,
     name: '%player-id%',
@@ -114,7 +111,7 @@ export function cmcdPublishTrack(
     depends,
     cmcdConfig: DEFAULT_CMCD_CONFIG,
     ...(uri ? { connectionUri: uri } : {}),
-  };
+  }
 }
 
 /**
@@ -122,88 +119,74 @@ export function cmcdPublishTrack(
  * after `timeoutMs`. The pinned moqtail has no event for this, so its latest written
  * location is polled.
  */
-function writtenUpTo(
-  publication: PublishPublication,
-  group: bigint,
-  timeoutMs: number,
-): Promise<boolean> {
-  let checksLeft = Math.ceil(timeoutMs / WRITE_POLL_MS);
-  return new Promise(resolve => {
+function writtenUpTo(publication: PublishPublication, group: bigint, timeoutMs: number): Promise<boolean> {
+  let checksLeft = Math.ceil(timeoutMs / WRITE_POLL_MS)
+  return new Promise((resolve) => {
     const check = () => {
-      const latest = publication.latestLocation;
+      const latest = publication.latestLocation
       if (latest !== undefined && latest.group >= group) {
-        clearInterval(timer);
-        resolve(true);
+        clearInterval(timer)
+        resolve(true)
       } else if (checksLeft-- <= 0) {
-        clearInterval(timer);
-        resolve(false);
+        clearInterval(timer)
+        resolve(false)
       }
-    };
-    const timer = setInterval(check, WRITE_POLL_MS);
-    check();
-  });
+    }
+    const timer = setInterval(check, WRITE_POLL_MS)
+    check()
+  })
 }
 
 /**
  * Settles like `promise`, or rejects once `ms` have passed. A value that arrives after the
  * timeout is handed to `onLate`, so it can be released.
  */
-function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  what: string,
-  onLate?: (value: T) => void,
-): Promise<T> {
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string, onLate?: (value: T) => void): Promise<T> {
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      timedOut = true;
-      reject(new Error(`${what} timed out after ${ms} ms`));
-    }, ms);
-  });
+      timedOut = true
+      reject(new Error(`${what} timed out after ${ms} ms`))
+    }, ms)
+  })
   promise.then(
-    value => {
-      if (timedOut) onLate?.(value);
+    (value) => {
+      if (timedOut) onLate?.(value)
     },
     () => {},
-  );
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  )
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 /** Resolves `%variable%` references (draft-ietf-moq-msf-01 §5.4). Throws on unknown variables. */
 function substitute(value: string, variables: Record<string, string>): string {
   return value.replace(/%([A-Za-z0-9_-]+)%/g, (_, name: string) => {
-    const resolved = variables[name];
-    if (resolved === undefined) throw new Error(`unresolved catalog variable %${name}%`);
-    return resolved;
-  });
+    const resolved = variables[name]
+    if (resolved === undefined) throw new Error(`unresolved catalog variable %${name}%`)
+    return resolved
+  })
 }
 
 export interface CmcdTargetView {
-  namespace: string;
-  name: string;
+  namespace: string
+  name: string
   /** Session id this target reports in `sid`: the configured one, else the generated one. */
-  sid?: string;
+  sid?: string | undefined
   /** False until the PUBLISH is accepted; reports made before then are held back. */
-  publishing: boolean;
-  reports: number;
-  groups: number;
-  lastRecord?: CmcdTimelineRecord;
-  warnings: readonly string[];
-  error?: string;
+  publishing: boolean
+  reports: number
+  groups: number
+  lastRecord?: CmcdTimelineRecord
+  warnings: readonly string[]
+  error?: string
 }
 
 /** The part of {@link MOQtailClient} a CMCD session uses; tests supply a fake. */
 export type CmcdClient = Pick<
   MOQtailClient,
-  | 'addOrUpdateTrack'
-  | 'publish'
-  | 'publishDone'
-  | 'publications'
-  | 'disconnect'
-  | 'onSessionTerminated'
->;
+  'addOrUpdateTrack' | 'publish' | 'publishDone' | 'publications' | 'disconnect' | 'onSessionTerminated'
+>
 
 /**
  * Lifecycle of one target. Reports are held in `pending` until the PUBLISH is accepted;
@@ -212,46 +195,46 @@ export type CmcdClient = Pick<
 type TargetState =
   | { kind: 'pending'; backlog: MoqtObject[]; dropped: number }
   | {
-      kind: 'live';
-      client: CmcdClient;
-      requestId: bigint;
-      controller: ReadableStreamDefaultController<MoqtObject>;
-      publication?: PublishPublication;
+      kind: 'live'
+      client: CmcdClient
+      requestId: bigint
+      controller: ReadableStreamDefaultController<MoqtObject>
+      publication?: PublishPublication | undefined
       /** The last group handed to the publication. */
-      lastGroup?: bigint;
+      lastGroup?: bigint
     }
   | { kind: 'failed' }
-  | { kind: 'ended' };
+  | { kind: 'ended' }
 
 interface Target {
-  view: CmcdTargetView;
+  view: CmcdTargetView
   /** Endpoint the target publishes to, once known. */
-  url?: string;
-  reporter?: CmcdReporter;
-  state: TargetState;
+  url?: string
+  reporter?: CmcdReporter | undefined
+  state: TargetState
   /** Settles when the target is publishing or has failed. */
-  started: Promise<void>;
+  started: Promise<void>
 }
 
 export interface CmcdSessionOptions {
   /** CMCD publish tracks from the catalog (or a fallback). */
-  tracks: CMSFPublishTrack[];
+  tracks: CMSFPublishTrack[]
   /** Namespace of the catalog track, inherited by publish tracks without one (MSF-01 §5.2.2). */
-  catalogNamespace: string;
+  catalogNamespace: string
   /** Relay used when a track has no `connectionUri`. */
-  relayUrl: string;
-  snapshot: () => CmcdPlayerSnapshot;
+  relayUrl: string
+  snapshot: () => CmcdPlayerSnapshot
   /** Called whenever a report is produced or a target changes state. */
-  onUpdate?: (session: CmcdSession) => void;
+  onUpdate?: (session: CmcdSession) => void
   /** Opens a MOQT connection. Defaults to {@link MOQtailClient.new}. */
-  connect?: (url: string) => Promise<CmcdClient>;
+  connect?: (url: string) => Promise<CmcdClient>
   /** Overrides {@link CMCD_START_TIMEOUT_MS}. */
-  startTimeoutMs?: number;
+  startTimeoutMs?: number
 }
 
-const targetLabel = (view: CmcdTargetView) => `${view.namespace}/${view.name}`;
+const targetLabel = (view: CmcdTargetView) => `${view.namespace}/${view.name}`
 
-const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /**
  * Publishes CMCD reports for one playback session to every configured target.
@@ -266,26 +249,26 @@ const errorMessage = (err: unknown) => (err instanceof Error ? err.message : Str
  */
 export class CmcdSession {
   /** Generated session id, used as `%player-id%` and as `sid` unless a target configures one. */
-  readonly sid = crypto.randomUUID();
+  readonly sid = crypto.randomUUID()
   /** Settles when every target is publishing or has failed. */
-  readonly ready: Promise<void>;
+  readonly ready: Promise<void>
 
-  readonly #options: CmcdSessionOptions;
-  readonly #startTimeoutMs: number;
-  readonly #targets: Target[] = [];
-  readonly #clients = new Map<string, Promise<CmcdClient>>();
-  #stopping = false;
+  readonly #options: CmcdSessionOptions
+  readonly #startTimeoutMs: number
+  readonly #targets: Target[] = []
+  readonly #clients = new Map<string, Promise<CmcdClient>>()
+  #stopping = false
 
   constructor(options: CmcdSessionOptions) {
-    this.#options = options;
-    this.#startTimeoutMs = options.startTimeoutMs ?? CMCD_START_TIMEOUT_MS;
-    for (const track of options.tracks) this.#targets.push(this.#createTarget(track));
-    this.ready = Promise.all(this.#targets.map(t => t.started)).then(() => {});
+    this.#options = options
+    this.#startTimeoutMs = options.startTimeoutMs ?? CMCD_START_TIMEOUT_MS
+    for (const track of options.tracks) this.#targets.push(this.#createTarget(track))
+    this.ready = Promise.all(this.#targets.map((t) => t.started)).then(() => {})
   }
 
   /** A snapshot of every target; later changes are announced through `onUpdate`. */
   get targets(): CmcdTargetView[] {
-    return this.#targets.map(t => ({ ...t.view }));
+    return this.#targets.map((t) => ({ ...t.view }))
   }
 
   /**
@@ -295,9 +278,9 @@ export class CmcdSession {
   report(event: CmcdEvent, extra?: CmcdReportData): void {
     for (const target of this.#targets) {
       try {
-        target.reporter?.report(event, extra);
+        target.reporter?.report(event, extra)
       } catch (err) {
-        this.#fail(target, err);
+        this.#fail(target, err)
       }
     }
   }
@@ -307,55 +290,51 @@ export class CmcdSession {
    * group is sent (or after {@link CMCD_END_TIMEOUT_MS}), then disconnects.
    */
   async stop(): Promise<void> {
-    this.#stopping = true;
-    for (const target of this.#targets) target.reporter?.stop();
-    await this.ready;
-    await Promise.all(this.#targets.map(target => this.#endTarget(target)));
-    const clients = await Promise.allSettled(this.#clients.values());
-    await Promise.all(
-      clients.map(c => (c.status === 'fulfilled' ? this.#disconnect(c.value) : null)),
-    );
+    this.#stopping = true
+    for (const target of this.#targets) target.reporter?.stop()
+    await this.ready
+    await Promise.all(this.#targets.map((target) => this.#endTarget(target)))
+    const clients = await Promise.allSettled(this.#clients.values())
+    await Promise.all(clients.map((c) => (c.status === 'fulfilled' ? this.#disconnect(c.value) : null)))
   }
 
   #update(): void {
-    this.#options.onUpdate?.(this);
+    this.#options.onUpdate?.(this)
   }
 
   #disconnect(client: CmcdClient): Promise<void> {
-    return client
-      .disconnect()
-      .catch(err => logger.debug('cmcd', `disconnect failed: ${errorMessage(err)}`));
+    return client.disconnect().catch((err) => logger.debug('cmcd', `disconnect failed: ${errorMessage(err)}`))
   }
 
   #client(url: string): Promise<CmcdClient> {
-    let client = this.#clients.get(url);
+    let client = this.#clients.get(url)
     if (!client) {
-      const connect = this.#options.connect ?? (u => MOQtailClient.new({ url: u }));
+      const connect = this.#options.connect ?? ((u) => MOQtailClient.new({ url: u }))
       client = withTimeout(
         connect(url),
         this.#startTimeoutMs,
         `connecting to ${url}`,
-        late => void this.#disconnect(late),
-      ).then(c => {
-        c.onSessionTerminated = reason => this.#connectionLost(url, reason);
-        return c;
-      });
-      this.#clients.set(url, client);
+        (late) => void this.#disconnect(late),
+      ).then((c) => {
+        c.onSessionTerminated = (reason) => this.#connectionLost(url, reason)
+        return c
+      })
+      this.#clients.set(url, client)
     }
-    return client;
+    return client
   }
 
   #connectionLost(url: string, reason: unknown): void {
-    if (this.#stopping) return;
+    if (this.#stopping) return
     for (const target of this.#targets) {
-      if (target.url !== url) continue;
-      if (target.state.kind !== 'pending' && target.state.kind !== 'live') continue;
-      this.#fail(target, new Error(`connection to ${url} lost: ${errorMessage(reason)}`));
+      if (target.url !== url) continue
+      if (target.state.kind !== 'pending' && target.state.kind !== 'live') continue
+      this.#fail(target, new Error(`connection to ${url} lost: ${errorMessage(reason)}`))
     }
   }
 
   #createTarget(track: CMSFPublishTrack): Target {
-    const namespaceTemplate = track.namespace ?? this.#options.catalogNamespace;
+    const namespaceTemplate = track.namespace ?? this.#options.catalogNamespace
     const target: Target = {
       view: {
         namespace: namespaceTemplate,
@@ -367,30 +346,30 @@ export class CmcdSession {
       },
       state: { kind: 'pending', backlog: [], dropped: 0 },
       started: Promise.resolve(),
-    };
+    }
     try {
-      const config = resolveCmcdConfig(track.cmcdConfig);
-      target.view.warnings = config.warnings;
-      const variables = { 'player-id': this.sid, sid: this.sid };
-      const namespace = substitute(namespaceTemplate, variables);
-      const name = substitute(track.name, variables);
-      if (!namespace) throw new Error('publish track has no namespace');
-      target.view.namespace = namespace;
-      target.view.name = name;
-      const ftn = FullTrackName.tryNew(namespace, name);
+      const config = resolveCmcdConfig(track.cmcdConfig)
+      target.view.warnings = config.warnings
+      const variables = { 'player-id': this.sid, sid: this.sid }
+      const namespace = substitute(namespaceTemplate, variables)
+      const name = substitute(track.name, variables)
+      if (!namespace) throw new Error('publish track has no namespace')
+      target.view.namespace = namespace
+      target.view.name = name
+      const ftn = FullTrackName.tryNew(namespace, name)
 
       target.reporter = new CmcdReporter({
         config,
         snapshot: this.#options.snapshot,
         sid: this.sid,
-        onReport: record => {
-          target.view.reports = target.reporter?.reportCount ?? target.view.reports + 1;
-          target.view.lastRecord = record;
-          this.#update();
+        onReport: (record) => {
+          target.view.reports = target.reporter?.reportCount ?? target.view.reports + 1
+          target.view.lastRecord = record
+          this.#update()
         },
-        onError: err => this.#fail(target, err),
+        onError: (err) => this.#fail(target, err),
         sink: (groupId, payload) => {
-          target.view.groups = Number(groupId) + 1;
+          target.view.groups = Number(groupId) + 1
           this.#deliver(
             target,
             MoqtObject.newWithPayload(
@@ -402,145 +381,145 @@ export class CmcdSession {
               null,
               payload,
             ),
-          );
-          this.#update();
+          )
+          this.#update()
         },
-      });
-      target.view.sid = target.reporter.sid;
-      target.reporter.start();
-      target.started = this.#startPublishing(target, track, ftn);
+      })
+      target.view.sid = target.reporter.sid
+      target.reporter.start()
+      target.started = this.#startPublishing(target, track, ftn)
     } catch (err) {
-      this.#fail(target, err);
+      this.#fail(target, err)
     }
-    return target;
+    return target
   }
 
   async #startPublishing(target: Target, track: CMSFPublishTrack, ftn: FullTrackName) {
-    const label = targetLabel(target.view);
+    const label = targetLabel(target.view)
     try {
-      const url = track.connectionUri ?? this.#options.relayUrl;
-      target.url = url;
-      const client = await this.#client(url);
-      let controller!: ReadableStreamDefaultController<MoqtObject>;
-      const stream = new ReadableStream<MoqtObject>({ start: c => (controller = c) });
+      const url = track.connectionUri ?? this.#options.relayUrl
+      target.url = url
+      const client = await this.#client(url)
+      let controller!: ReadableStreamDefaultController<MoqtObject>
+      const stream = new ReadableStream<MoqtObject>({ start: (c) => (controller = c) })
       const trackEntry: Track = {
         fullTrackName: ftn,
         trackSource: { live: new LiveTrackSource(stream) },
         publisherPriority: CMCD_PUBLISHER_PRIORITY,
-      };
-      client.addOrUpdateTrack(trackEntry);
+      }
+      client.addOrUpdateTrack(trackEntry)
       const parameters = track.token
         ? [AuthorizationToken.newUseValue(0, new TextEncoder().encode(track.token))]
-        : undefined;
+        : undefined
       const result = await withTimeout(
         client.publish(ftn, true, trackEntry.trackAlias!, parameters),
         this.#startTimeoutMs,
         `PUBLISH ${label}`,
-        late => {
+        (late) => {
           // Accepted after the target gave up: end the track instead of leaving it open.
-          if (late instanceof RequestError) return;
-          logger.warn('cmcd', `${label}: PUBLISH accepted after the timeout, ending it`);
+          if (late instanceof RequestError) return
+          logger.warn('cmcd', `${label}: PUBLISH accepted after the timeout, ending it`)
           client
             .publishDone(late.requestId, PublishDoneStatusCode.TrackEnded)
-            .catch(err => logger.debug('cmcd', `${label}: ${errorMessage(err)}`));
+            .catch((err) => logger.debug('cmcd', `${label}: ${errorMessage(err)}`))
         },
-      );
+      )
       if (result instanceof RequestError) {
-        throw new Error(`PUBLISH rejected: ${result.reasonPhrase.phrase}`);
+        throw new Error(`PUBLISH rejected: ${result.reasonPhrase.phrase}`)
       }
       // Stopped or failed while the PUBLISH was in flight.
       if (target.state.kind !== 'pending') {
         await client
           .publishDone(result.requestId, PublishDoneStatusCode.TrackEnded)
-          .catch(err => logger.debug('cmcd', `${label}: ${errorMessage(err)}`));
-        return;
+          .catch((err) => logger.debug('cmcd', `${label}: ${errorMessage(err)}`))
+        return
       }
-      const publication = client.publications.get(result.requestId);
-      const { backlog } = target.state;
+      const publication = client.publications.get(result.requestId)
+      const { backlog } = target.state
       target.state = {
         kind: 'live',
         client,
         requestId: result.requestId,
         controller,
         publication: publication instanceof PublishPublication ? publication : undefined,
-      };
-      for (const object of backlog) this.#deliver(target, object);
-      target.view.publishing = true;
-      logger.info('cmcd', `reporting to ${label} (sid=${target.view.sid})`);
-      this.#update();
+      }
+      for (const object of backlog) this.#deliver(target, object)
+      target.view.publishing = true
+      logger.log('cmcd', `reporting to ${label} (sid=${target.view.sid})`)
+      this.#update()
     } catch (err) {
-      this.#fail(target, err);
+      this.#fail(target, err)
     }
   }
 
   #deliver(target: Target, object: MoqtObject): void {
-    const { state } = target;
+    const { state } = target
     if (state.kind === 'pending') {
-      state.backlog.push(object);
+      state.backlog.push(object)
       if (state.backlog.length > MAX_BACKLOG_GROUPS) {
-        state.backlog.shift();
+        state.backlog.shift()
         if (state.dropped++ === 0) {
-          const warning = `not publishing yet: keeping only the latest ${MAX_BACKLOG_GROUPS} groups`;
-          target.view.warnings = [...target.view.warnings, warning];
-          logger.warn('cmcd', `${targetLabel(target.view)}: ${warning}`);
+          const warning = `not publishing yet: keeping only the latest ${MAX_BACKLOG_GROUPS} groups`
+          target.view.warnings = [...target.view.warnings, warning]
+          logger.warn('cmcd', `${targetLabel(target.view)}: ${warning}`)
         }
       }
-      return;
+      return
     }
-    if (state.kind !== 'live') return;
+    if (state.kind !== 'live') return
     try {
-      state.controller.enqueue(object);
-      state.lastGroup = object.location.group;
+      state.controller.enqueue(object)
+      state.lastGroup = object.location.group
     } catch {
-      logger.warn('cmcd', `${targetLabel(target.view)}: track closed, dropping report`);
+      logger.warn('cmcd', `${targetLabel(target.view)}: track closed, dropping report`)
     }
   }
 
   /** Ends a live target: its last groups are sent, then PUBLISH_DONE, even if sending stalls. */
   async #endTarget(target: Target): Promise<void> {
-    const { state } = target;
-    if (state.kind !== 'live') return;
-    const label = targetLabel(target.view);
-    target.state = { kind: 'ended' };
-    target.view.publishing = false;
+    const { state } = target
+    if (state.kind !== 'live') return
+    const label = targetLabel(target.view)
+    target.state = { kind: 'ended' }
+    target.view.publishing = false
     try {
       // The pinned moqtail drops Objects still queued when the source closes, so the track
       // is closed only once its last group has been written.
-      const { publication, lastGroup } = state;
+      const { publication, lastGroup } = state
       if (publication && lastGroup !== undefined) {
-        const written = await writtenUpTo(publication, lastGroup, CMCD_END_TIMEOUT_MS);
-        if (!written) logger.warn('cmcd', `${label}: last reports not sent in time, ending anyway`);
+        const written = await writtenUpTo(publication, lastGroup, CMCD_END_TIMEOUT_MS)
+        if (!written) logger.warn('cmcd', `${label}: last reports not sent in time, ending anyway`)
       }
-      state.controller.close();
+      state.controller.close()
     } catch (err) {
-      logger.warn('cmcd', `${label}: ${errorMessage(err)}, sending PUBLISH_DONE anyway`);
+      logger.warn('cmcd', `${label}: ${errorMessage(err)}, sending PUBLISH_DONE anyway`)
     } finally {
       await state.client
         .publishDone(state.requestId, PublishDoneStatusCode.TrackEnded)
-        .catch(err => logger.warn('cmcd', `${label}: PUBLISH_DONE failed: ${errorMessage(err)}`));
+        .catch((err) => logger.warn('cmcd', `${label}: PUBLISH_DONE failed: ${errorMessage(err)}`))
     }
   }
 
   #fail(target: Target, err: unknown): void {
-    if (target.state.kind === 'failed' || target.state.kind === 'ended') return;
-    const { state } = target;
-    target.state = { kind: 'failed' };
-    target.reporter?.stop();
-    target.reporter = undefined;
-    target.view.publishing = false;
-    target.view.error = errorMessage(err) || 'unknown error';
+    if (target.state.kind === 'failed' || target.state.kind === 'ended') return
+    const { state } = target
+    target.state = { kind: 'failed' }
+    target.reporter?.stop()
+    target.reporter = undefined
+    target.view.publishing = false
+    target.view.error = errorMessage(err) || 'unknown error'
     if (state.kind === 'live') {
       try {
-        state.controller.close();
+        state.controller.close()
       } catch {
         // Already closed by the library.
       }
       // End the track on the collector too; this fails harmlessly when the connection is gone.
       state.client
         .publishDone(state.requestId, PublishDoneStatusCode.InternalError, 'CMCD reporting failed')
-        .catch(err => logger.debug('cmcd', `${targetLabel(target.view)}: ${errorMessage(err)}`));
+        .catch((err) => logger.debug('cmcd', `${targetLabel(target.view)}: ${errorMessage(err)}`))
     }
-    logger.error('cmcd', `CMCD target ${targetLabel(target.view)}: ${target.view.error}`);
-    this.#update();
+    logger.error('cmcd', `CMCD target ${targetLabel(target.view)}: ${target.view.error}`)
+    this.#update()
   }
 }

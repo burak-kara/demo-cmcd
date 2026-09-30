@@ -25,8 +25,8 @@ import {
   Tuple,
 } from 'moqtail';
 import { CMAFAudioMuxer, CMAFMuxer, opusPreSkip } from './cmaf-muxer';
-import type { PublisherCatalog } from '@demo-cmcd/cmcd';
-import { cmcdPublishTrack } from './cmcd';
+import type { PublisherCatalog } from '@demo-cmcd/msf';
+import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
 import FrameClockWorker from './frame-clock.worker?worker';
 import { logger } from './logger';
 import { wallClockUs } from './loc';

@@ -14,27 +14,27 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
-import { buildMsfUrl, parseMsfUrl } from './msf-url';
+import { describe, expect, it } from 'vitest'
+import { buildMsfUrl, parseMsfUrl } from '../src/msf-url'
 
 describe('MSF URL', () => {
   it('round-trips relay, namespace and track name', () => {
-    const url = buildMsfUrl('moqt://127.0.0.1:4433', 'moqtail/red-fox', 'video 1');
+    const url = buildMsfUrl('moqt://127.0.0.1:4433', 'moqtail/red-fox', 'video 1')
     expect(parseMsfUrl(url)).toEqual({
       relayUrl: 'moqt://127.0.0.1:4433',
       namespace: 'moqtail/red-fox',
       trackName: 'video 1',
-    });
-  });
+    })
+  })
 
   it('encodes hyphens so they are not read as field separators', () => {
-    const url = buildMsfUrl('moqt://relay.example', 'a-b/c');
-    expect(url).toContain('#msf:a.2db-c');
-    expect(parseMsfUrl(url)?.namespace).toBe('a-b/c');
-  });
+    const url = buildMsfUrl('moqt://relay.example', 'a-b/c')
+    expect(url).toContain('#msf:a.2db-c')
+    expect(parseMsfUrl(url)?.namespace).toBe('a-b/c')
+  })
 
   it('rejects URLs that are not MSF URLs', () => {
-    expect(parseMsfUrl('moqt://relay.example')).toBeNull();
-    expect(parseMsfUrl('not a url')).toBeNull();
-  });
-});
+    expect(parseMsfUrl('moqt://relay.example')).toBeNull()
+    expect(parseMsfUrl('not a url')).toBeNull()
+  })
+})

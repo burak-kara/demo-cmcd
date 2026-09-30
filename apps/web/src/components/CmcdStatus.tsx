@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { CmcdTargetView } from '@/lib/cmcd';
+import type { CmcdTargetView } from '@demo-cmcd/cmcd';
 import { plural } from '@/lib/utils';
 
 function TargetState({ target }: { target: CmcdTargetView }) {

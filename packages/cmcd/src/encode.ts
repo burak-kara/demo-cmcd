@@ -243,14 +243,6 @@ function decodeValue(key: CmcdKey, value: unknown): unknown {
   }
 }
 
-/** Sums the values of an inner list, optionally restricted to one object type. */
-export function sumListValues(items: CmcdListItem<number>[] | undefined, type?: string): number | undefined {
-  if (!items || items.length === 0) return undefined
-  const selected = type ? items.filter((i) => i.type === type) : items
-  if (selected.length === 0) return undefined
-  return selected.reduce((sum, i) => sum + i.value, 0)
-}
-
 if (import.meta.vitest) {
   const { describe, it, expect } = import.meta.vitest
 
@@ -415,18 +407,5 @@ if (import.meta.vitest) {
         expect(kept).toEqual(c.kept)
       })
     }
-  })
-
-  describe('sumListValues', () => {
-    it('sums all items or one object type', () => {
-      const items = [
-        { value: 5000, type: 'v' as const },
-        { value: 320, type: 'a' as const },
-      ]
-      expect(sumListValues(items)).toBe(5320)
-      expect(sumListValues(items, 'a')).toBe(320)
-      expect(sumListValues(items, 'tt')).toBeUndefined()
-      expect(sumListValues(undefined)).toBeUndefined()
-    })
   })
 }

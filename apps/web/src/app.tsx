@@ -18,9 +18,21 @@ import { useState, useRef, useCallback, useEffect } from 'preact/hooks';
 import { uniqueNamesGenerator, colors, animals } from 'unique-names-generator';
 import { Player } from '@/lib/player';
 import { Publisher } from '@/lib/publisher';
-import { CMCD_EVENT_TYPE, parsePublishTracks, type CMSFPublishTrack } from '@demo-cmcd/cmcd';
+import {
+  CMCD_EVENT_TYPE,
+  CmcdPlayerMetrics,
+  CmcdSession,
+  cmcdPublishTrack,
+  type CmcdTargetView,
+} from '@demo-cmcd/cmcd';
+import {
+  parseMsfUrl,
+  buildMsfUrl,
+  parsePublishTracks,
+  type CMSFPublishTrack,
+} from '@demo-cmcd/msf';
 import { Tuple, type CMSFCatalog, type CMSFTrack } from 'moqtail';
-import MSEBuffer from '@/lib/buffer';
+import MSEBuffer, { DEFAULT_LIVE_EDGE_DELAY } from '@/lib/buffer';
 import type { Track, Status, SourceState, SourceKind, PublishStatus } from '@/types';
 import { Header } from '@/components/Header';
 import { Sidebar } from '@/components/Sidebar';
@@ -28,9 +40,6 @@ import { VideoPlayer } from '@/components/VideoPlayer';
 import { LocalPreview } from '@/components/LocalPreview';
 import { logger } from '@/lib/logger';
 import { applyLogLevel, parseLogLevel } from '@/lib/utils';
-import { parseMsfUrl, buildMsfUrl } from '@/lib/msf-url';
-import { CmcdPlayerMetrics } from '@/lib/cmcd-metrics';
-import { CmcdSession, cmcdPublishTrack, type CmcdTargetView } from '@/lib/cmcd';
 
 logger.setDefaultLevel('debug');
 
@@ -273,7 +282,10 @@ export function App() {
 
     void stopCmcd();
     await disposePlayer();
-    metricsRef.current = new CmcdPlayerMetrics(videoRef.current, namespace);
+    metricsRef.current = new CmcdPlayerMetrics(videoRef.current, {
+      contentId: namespace,
+      targetLatencyMs: DEFAULT_LIVE_EDGE_DELAY * 1000,
+    });
 
     try {
       const session = await initializePlaybackSession();

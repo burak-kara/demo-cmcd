@@ -31,41 +31,41 @@
  *   - namespace / track-name boundary is  --
  */
 
-import { MoqtUrl } from 'moqtail';
+import { MoqtUrl } from 'moqtail'
 
 export interface MsfUrlParts {
-  relayUrl: string; // moqt://host[:port][/path] -- the scheme actually connected with
-  namespace: string; // slash-separated tuple fields, e.g. "moqtail/testsrc"
-  trackName?: string;
+  relayUrl: string // moqt://host[:port][/path] -- the scheme actually connected with
+  namespace: string // slash-separated tuple fields, e.g. "moqtail/testsrc"
+  trackName?: string
 }
 
 function encodeMsfField(s: string): string {
-  const bytes = new TextEncoder().encode(s);
-  let out = '';
+  const bytes = new TextEncoder().encode(s)
+  let out = ''
   for (const b of bytes) {
-    const c = String.fromCharCode(b);
+    const c = String.fromCharCode(b)
     if (/[a-zA-Z0-9_]/.test(c)) {
-      out += c;
+      out += c
     } else {
-      out += '.' + b.toString(16).padStart(2, '0');
+      out += '.' + b.toString(16).padStart(2, '0')
     }
   }
-  return out;
+  return out
 }
 
 function decodeMsfField(s: string): string {
-  const bytes: number[] = [];
-  let i = 0;
+  const bytes: number[] = []
+  let i = 0
   while (i < s.length) {
     if (s[i] === '.' && i + 2 < s.length) {
-      bytes.push(parseInt(s.slice(i + 1, i + 3), 16));
-      i += 3;
+      bytes.push(parseInt(s.slice(i + 1, i + 3), 16))
+      i += 3
     } else {
-      bytes.push(s.charCodeAt(i));
-      i += 1;
+      bytes.push(s.charCodeAt(i))
+      i += 1
     }
   }
-  return new TextDecoder().decode(new Uint8Array(bytes));
+  return new TextDecoder().decode(new Uint8Array(bytes))
 }
 
 /**
@@ -75,33 +75,33 @@ function decodeMsfField(s: string): string {
 export function parseMsfUrl(url: string): MsfUrlParts | null {
   // MoqtUrl owns moqt:// syntax and rejects anything malformed by throwing; an
   // unparseable or non-MSF URL is not an error here, it is simply not ours.
-  let parsed: MoqtUrl;
+  let parsed: MoqtUrl
   try {
-    parsed = MoqtUrl.parse(url);
+    parsed = MoqtUrl.parse(url)
   } catch {
-    return null;
+    return null
   }
 
-  if (parsed.fragment?.kind !== 'msf') return null;
+  if (parsed.fragment?.kind !== 'msf') return null
 
   // Ignore any &parameters per §11.1.1 — only extract the track identifier.
-  const trackId = parsed.fragment.value.split('&')[0];
+  const [trackId = ''] = parsed.fragment.value.split('&')
 
-  const sepIdx = trackId.indexOf('--');
-  const nsEncoded = sepIdx === -1 ? trackId : trackId.slice(0, sepIdx);
-  const trackEncoded = sepIdx === -1 ? undefined : trackId.slice(sepIdx + 2);
+  const sepIdx = trackId.indexOf('--')
+  const nsEncoded = sepIdx === -1 ? trackId : trackId.slice(0, sepIdx)
+  const trackEncoded = sepIdx === -1 ? undefined : trackId.slice(sepIdx + 2)
 
   // Single bare hyphens are field separators; encoded hyphens appear as .2d.
-  const namespace = nsEncoded.split('-').map(decodeMsfField).join('/');
+  const namespace = nsEncoded.split('-').map(decodeMsfField).join('/')
 
-  const trackName = trackEncoded !== undefined ? decodeMsfField(trackEncoded) : undefined;
+  const trackName = trackEncoded !== undefined ? decodeMsfField(trackEncoded) : undefined
 
   // Kept as moqt://: the library resolves it to the WebTransport URL itself, so the
   // scheme the user shared is the scheme actually connected with. The query rides
   // along, as it does in MoqtUrl.toHttps().
-  const relayUrl = `moqt://${parsed.authority}${parsed.pathAndQuery()}`;
+  const relayUrl = `moqt://${parsed.authority}${parsed.pathAndQuery()}`
 
-  return { relayUrl, namespace, trackName };
+  return trackName === undefined ? { relayUrl, namespace } : { relayUrl, namespace, trackName }
 }
 
 /**
@@ -109,17 +109,17 @@ export function parseMsfUrl(url: string): MsfUrlParts | null {
  * Returns an empty string if relayUrl cannot be parsed.
  */
 export function buildMsfUrl(relayUrl: string, namespace: string, trackName?: string): string {
-  let parsed: URL;
+  let parsed: URL
   try {
-    parsed = new URL(relayUrl);
+    parsed = new URL(relayUrl)
   } catch {
-    return '';
+    return ''
   }
 
-  const path = parsed.pathname !== '/' ? parsed.pathname : '';
-  const nsEncoded = namespace.split('/').filter(Boolean).map(encodeMsfField).join('-');
+  const path = parsed.pathname !== '/' ? parsed.pathname : ''
+  const nsEncoded = namespace.split('/').filter(Boolean).map(encodeMsfField).join('-')
 
-  const trackPart = trackName !== undefined ? `--${encodeMsfField(trackName)}` : '';
+  const trackPart = trackName !== undefined ? `--${encodeMsfField(trackName)}` : ''
 
-  return `moqt://${parsed.host}${path}#msf:${nsEncoded}${trackPart}`;
+  return `moqt://${parsed.host}${path}#msf:${nsEncoded}${trackPart}`
 }

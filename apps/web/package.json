@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@demo-cmcd/cmcd": "*",
+    "@demo-cmcd/msf": "*",
     "@tailwindcss/vite": "^4.3.2",
     "clsx": "^2.1.1",
     "moqtail": "*",

@@ -22,7 +22,7 @@ import type { Track, Status, Presets } from '@/types';
 import presets from '@/presets.json';
 import { PublisherPanel, type PublisherPanelProps } from './PublisherPanel';
 import { CmcdStatus } from './CmcdStatus';
-import type { CmcdTargetView } from '@/lib/cmcd';
+import type { CmcdTargetView } from '@demo-cmcd/cmcd';
 
 const inputCls =
   'w-full rounded-lg bg-neutral-900 border border-neutral-700/80 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-600 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all';

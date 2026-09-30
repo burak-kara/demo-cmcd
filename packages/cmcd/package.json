@@ -17,12 +17,16 @@
     "build": "tsc --noEmit && tsdown",
     "test": "vitest"
   },
+  "dependencies": {
+    "@demo-cmcd/msf": "*"
+  },
   "peerDependencies": {
     "moqtail": "*"
   },
   "devDependencies": {
     "@tsconfig/strictest": "^2.0.8",
     "@types/node": "^26.1.0",
+    "happy-dom": "^20.14.5",
     "tsdown": "^0.22.3",
     "typescript": "^6.0.3",
     "vitest": "^4.1.10"
