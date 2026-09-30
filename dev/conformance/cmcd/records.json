@@ -1,0 +1,516 @@
+{
+  "source": "CTA-5004-B Table 1 and §6; draft-wilaw-moq-cmcd-event-timeline-00 §3, §4.2.1, §4.3",
+  "description": "CMCD keys allowed in MSF Event Timeline reports, their token sets, and how a receiver treats values and versions. Receivers ignore unknown keys and invalid values without affecting the rest of the record (CTA-5004-B §6).",
+  "keys": {
+    "bg": "boolean",
+    "bl": "integerList",
+    "br": "integerList",
+    "bs": "boolean",
+    "bsa": "integerList",
+    "bsd": "integerList",
+    "bsda": "integerList",
+    "cen": "string",
+    "cid": "string",
+    "cs": "string",
+    "dfa": "integer",
+    "e": "token",
+    "ec": "stringList",
+    "lb": "integerList",
+    "ltc": "integer",
+    "msd": "integer",
+    "mtp": "integerList",
+    "pb": "integerList",
+    "pr": "decimal",
+    "pt": "integer",
+    "sid": "string",
+    "sn": "integer",
+    "st": "token",
+    "sta": "token",
+    "tb": "integerList",
+    "tbl": "integerList",
+    "tpb": "integerList",
+    "v": "integer"
+  },
+  "tokens": {
+    "e": ["abs", "abe", "ae", "as", "b", "bc", "c", "ce", "e", "m", "pc", "pe", "pr", "ps", "sk", "t", "um"],
+    "sta": ["s", "p", "k", "r", "a", "w", "e", "f", "q", "d"],
+    "st": ["v", "l", "ll"],
+    "ot": ["m", "a", "v", "av", "i", "c", "tt", "k", "o"]
+  },
+  "maxLength": {
+    "cen": 64,
+    "cid": 128,
+    "sid": 64
+  },
+  "values": [
+    {
+      "key": "v",
+      "value": 2,
+      "valid": true
+    },
+    {
+      "key": "v",
+      "value": "2",
+      "valid": true,
+      "note": "all-strings form (draft §4.2.1 prose)"
+    },
+    {
+      "key": "v",
+      "value": "two",
+      "valid": false
+    },
+    {
+      "key": "v",
+      "value": 2.5,
+      "valid": false
+    },
+    {
+      "key": "dfa",
+      "value": 2.0,
+      "valid": true,
+      "note": "JSON does not distinguish 2.0 from 2"
+    },
+    {
+      "key": "dfa",
+      "value": "+3",
+      "valid": false,
+      "note": "SFV integers have no plus sign"
+    },
+    {
+      "key": "e",
+      "value": "t",
+      "valid": true
+    },
+    {
+      "key": "e",
+      "value": "ps",
+      "valid": true
+    },
+    {
+      "key": "e",
+      "value": "rr",
+      "valid": false,
+      "note": "HTTP-only event, excluded by draft §4.3"
+    },
+    {
+      "key": "e",
+      "value": "h",
+      "valid": false,
+      "note": "HTTP-only event"
+    },
+    {
+      "key": "e",
+      "value": "zz",
+      "valid": false
+    },
+    {
+      "key": "sta",
+      "value": "p",
+      "valid": true
+    },
+    {
+      "key": "sta",
+      "value": "w",
+      "valid": true,
+      "note": "listed in the CTA-5004-B sta token set, though never defined"
+    },
+    {
+      "key": "sta",
+      "value": "x",
+      "valid": false
+    },
+    {
+      "key": "sta",
+      "value": "p q",
+      "valid": false
+    },
+    {
+      "key": "st",
+      "value": "ll",
+      "valid": true
+    },
+    {
+      "key": "st",
+      "value": "x",
+      "valid": false
+    },
+    {
+      "key": "bl",
+      "value": 4068,
+      "valid": true,
+      "note": "bare integer in the draft §4.2.1 example"
+    },
+    {
+      "key": "bl",
+      "value": "(4100;v 200;a)",
+      "valid": true
+    },
+    {
+      "key": "bl",
+      "value": "(4100)",
+      "valid": true
+    },
+    {
+      "key": "bl",
+      "value": "(abc)",
+      "valid": false
+    },
+    {
+      "key": "bl",
+      "value": "(50.5)",
+      "valid": false
+    },
+    {
+      "key": "bl",
+      "value": "nope",
+      "valid": false
+    },
+    {
+      "key": "bl",
+      "value": 4068.5,
+      "valid": false
+    },
+    {
+      "key": "bl",
+      "value": "(\"a\")",
+      "valid": false,
+      "note": "string item in an integer list"
+    },
+    {
+      "key": "ec",
+      "value": "(\"E1\" \"E 2\")",
+      "valid": true,
+      "note": "space inside a quoted item"
+    },
+    {
+      "key": "ec",
+      "value": "(\"E\\\"1\")",
+      "valid": true,
+      "note": "escaped quote"
+    },
+    {
+      "key": "ec",
+      "value": "(1)",
+      "valid": false,
+      "note": "integer item in a string list"
+    },
+    {
+      "key": "ec",
+      "value": "(\"open)",
+      "valid": false,
+      "note": "unterminated string"
+    },
+    {
+      "key": "bs",
+      "value": true,
+      "valid": true
+    },
+    {
+      "key": "bs",
+      "value": "?1",
+      "valid": true,
+      "note": "SFV boolean"
+    },
+    {
+      "key": "bs",
+      "value": "?0",
+      "valid": true
+    },
+    {
+      "key": "bg",
+      "value": false,
+      "valid": true
+    },
+    {
+      "key": "bs",
+      "value": "true",
+      "valid": false,
+      "note": "neither JSON nor SFV boolean"
+    },
+    {
+      "key": "bs",
+      "value": 1,
+      "valid": false
+    },
+    {
+      "key": "sid",
+      "value": "abc",
+      "valid": true
+    },
+    {
+      "key": "sid",
+      "value": "\"abc\"",
+      "valid": true,
+      "note": "SFV-quoted string"
+    },
+    {
+      "key": "sid",
+      "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "valid": true,
+      "note": "CTA-5004-B maximum length"
+    },
+    {
+      "key": "sid",
+      "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "valid": false,
+      "note": "over the 64-character maximum"
+    },
+    {
+      "key": "sid",
+      "value": 5,
+      "valid": false
+    },
+    {
+      "key": "cid",
+      "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "valid": true
+    },
+    {
+      "key": "cid",
+      "value": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "valid": false
+    },
+    {
+      "key": "cen",
+      "value": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "valid": false
+    },
+    {
+      "key": "pr",
+      "value": 1.5,
+      "valid": true
+    },
+    {
+      "key": "pr",
+      "value": "1.5",
+      "valid": true
+    },
+    {
+      "key": "pr",
+      "value": "fast",
+      "valid": false
+    },
+    {
+      "key": "pr",
+      "value": "NaN",
+      "valid": false
+    },
+    {
+      "key": "pr",
+      "value": "0x10",
+      "valid": false,
+      "note": "SFV decimals have no hex form"
+    },
+    {
+      "key": "pr",
+      "value": "1e3",
+      "valid": false,
+      "note": "SFV decimals have no exponent"
+    },
+    {
+      "key": "pr",
+      "value": " 1.5",
+      "valid": false,
+      "note": "no surrounding whitespace"
+    },
+    {
+      "key": "foo",
+      "value": 1,
+      "valid": false,
+      "note": "unknown key"
+    },
+    {
+      "key": "ttfb",
+      "value": 20,
+      "valid": false,
+      "note": "CMCD key not allowed in Event Timeline reports (draft §3)"
+    },
+    {
+      "key": "ts",
+      "value": 1,
+      "valid": false,
+      "note": "carried as the record index, never as a key"
+    }
+  ],
+  "versions": [
+    {
+      "data": {
+        "v": 2
+      },
+      "supported": true
+    },
+    {
+      "data": {
+        "v": "2"
+      },
+      "supported": true
+    },
+    {
+      "data": {
+        "v": 1
+      },
+      "supported": false,
+      "note": "v1 has no Event Mode"
+    },
+    {
+      "data": {
+        "v": 3
+      },
+      "supported": false,
+      "note": "newer version: record dropped (CTA-5004-B §6)"
+    },
+    {
+      "data": {
+        "e": "t"
+      },
+      "supported": false,
+      "note": "no v: CTA-5004-B reads it as v1, which has no Event Mode, so the record is dropped"
+    }
+  ],
+  "payloads": [
+    {
+      "note": "reporter output: every key the encoder emits survives both receivers",
+      "input": {
+        "bl": [
+          {
+            "value": 4068,
+            "type": "v"
+          }
+        ],
+        "br": [
+          {
+            "value": 5000,
+            "type": "v"
+          },
+          {
+            "value": 128,
+            "type": "a"
+          }
+        ],
+        "bs": true,
+        "bsd": [
+          {
+            "value": 400
+          }
+        ],
+        "cid": "moqtail/room",
+        "dfa": 3,
+        "e": "ps",
+        "ec": [
+          {
+            "value": "MEDIA_ERR_3"
+          }
+        ],
+        "ltc": 1200,
+        "msd": 850,
+        "mtp": [
+          {
+            "value": 25449
+          }
+        ],
+        "pr": 0.5,
+        "sid": "6e2fb550-c457-11e9-bb97-0800200c9a66",
+        "sn": 4,
+        "st": "ll",
+        "sta": "p",
+        "tb": [
+          {
+            "value": 5000,
+            "type": "v"
+          }
+        ],
+        "v": 2
+      },
+      "payload": [
+        {
+          "t": 1756885678361,
+          "data": {
+            "bl": "(4100;v)",
+            "br": "(5000;v 128;a)",
+            "bs": true,
+            "bsd": "(400)",
+            "cid": "moqtail/room",
+            "dfa": 3,
+            "e": "ps",
+            "ec": "(\"MEDIA_ERR_3\")",
+            "ltc": 1200,
+            "msd": 850,
+            "mtp": "(25400)",
+            "pr": 0.5,
+            "sid": "6e2fb550-c457-11e9-bb97-0800200c9a66",
+            "sn": 4,
+            "st": "ll",
+            "sta": "p",
+            "tb": "(5000;v)",
+            "v": 2
+          }
+        }
+      ],
+      "kept": [
+        {
+          "t": 1756885678361,
+          "keys": [
+            "bl",
+            "br",
+            "bs",
+            "bsd",
+            "cid",
+            "dfa",
+            "e",
+            "ec",
+            "ltc",
+            "msd",
+            "mtp",
+            "pr",
+            "sid",
+            "sn",
+            "st",
+            "sta",
+            "tb",
+            "v"
+          ]
+        }
+      ]
+    },
+    {
+      "note": "the index must be a non-negative integer (ms since the Unix epoch), `t` or `T`; items without a `data` object are skipped",
+      "payload": [
+        {
+          "t": -1,
+          "data": {
+            "v": 2
+          }
+        },
+        {
+          "t": 1.5,
+          "data": {
+            "v": 2
+          }
+        },
+        {
+          "T": 5,
+          "data": {
+            "v": 2,
+            "x": 1
+          }
+        },
+        3,
+        {
+          "t": 6
+        },
+        {
+          "t": 7,
+          "data": {
+            "v": 1
+          }
+        }
+      ],
+      "kept": [
+        {
+          "t": 5,
+          "keys": ["v"]
+        }
+      ]
+    }
+  ]
+}
