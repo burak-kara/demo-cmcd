@@ -1,0 +1,115 @@
+# MOQtail CMCD demo
+
+Players watching a live MOQT stream report CMCD v2 (CTA-5004-B, Event Mode) back over MOQT, following [draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/). A collector stores the reports in ClickHouse, and a Grafana dashboard shows them live.
+
+It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-18), pinned as a git submodule.
+
+```
+publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
+ (apps/web)                                                            (apps/web)
+                                                                        │ PUBLISH cmcd/<ns>/<player-id>
+                                                                        ▼
+                                                     collector ──► ClickHouse ──► Grafana
+                                                  (apps/collector)        (deploy/)
+```
+
+The publisher's catalog asks every viewer to publish a CMCD track, and its `connectionUri` (MSF-01 §5.2.36) names the collector. Each viewer keeps watching through the relay and opens a second MOQT connection to the collector for its reports. The relay knows nothing about CMCD.
+
+## Layout
+
+| Path                   | Contents                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `apps/web`             | browser publisher (camera, screen, Test Source) and player, with CMCD reporting and a Monitor tab   |
+| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([collector.md](collector.md)) |
+| `packages/cmcd`        | CMCD encoder, reporter and catalog helpers used by `apps/web`                                       |
+| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                     |
+| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](conformance.md))      |
+| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                 |
+
+## Prerequisites
+
+- Node.js 22 or newer, a Rust toolchain, Docker with Compose.
+- [mkcert](https://github.com/FiloSottile/mkcert#installation), for a local certificate browsers trust.
+- Chrome, with `chrome://flags/#webtransport-developer-mode` enabled so WebTransport accepts the local certificate.
+
+## Set up
+
+```bash
+git clone --recursive https://github.com/burak-kara/demo-cmcd.git
+cd demo-cmcd
+npm ci
+npm run setup    # builds the pinned moqtail TypeScript library
+npm run build    # packages/cmcd, then apps/web
+
+# One certificate for the relay and the collector
+mkcert -install
+mkcert -key-file cert/key.pem -cert-file cert/cert.pem localhost 127.0.0.1 ::1
+```
+
+Run every command from the repository root.
+
+## Run it
+
+Each in its own terminal:
+
+```bash
+# 1. Relay (from the pinned MOQtail), on UDP 4433
+cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- \
+  --host 127.0.0.1 --port 4433 --cert-file cert/cert.pem --key-file cert/key.pem
+
+# 2. ClickHouse (8123) and Grafana (3000)
+docker compose -f deploy/compose.yaml up -d
+
+# 3. Collector, on UDP 4443
+CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector
+
+# 4. Web app
+npm --workspace web run dev
+```
+
+Then, in Chrome:
+
+1. Open the dev server URL and switch to the **Publish** tab.
+2. Set the relay URL to `moqt://127.0.0.1:4433`, enable **Test Source**, keep **Request CMCD from viewers** on, and set **CMCD collector** to `moqt://localhost:4443`. Click **Go Live**.
+3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
+4. Open the dashboard at <http://localhost:3000>.
+
+The Test Source carries a silent audio track, so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A viewer that mutes can still be paused there, and reports that pause.
+
+[collector.md](collector.md) covers the collector, the dashboard, the stored records and troubleshooting.
+
+## Test
+
+```bash
+npm test                                                   # packages/cmcd and apps/web
+cargo test                                                 # the collector
+cargo clippy --all-targets --all-features -- -D warnings
+npm run format && cargo fmt --check
+```
+
+## The moqtail pin
+
+`vendor/moqtail` is pinned to a commit of `moqtail/moqtail` main, because no release implements draft-18 yet. `npm` resolves `moqtail` to the submodule's `libs/moqtail-ts` (a workspace), and the collector depends on its `libs/moqtail-rs` by path. To move the pin:
+
+```bash
+git -C vendor/moqtail fetch origin
+git -C vendor/moqtail checkout <commit>
+git add vendor/moqtail
+npm install && npm run setup && npm run build && npm test && cargo test
+```
+
+Once MOQtail publishes a draft-18 release, the submodule can give way to the npm package and the crate.
+
+## Known limitations
+
+The demo uses MOQtail as it is on `main`. What the pinned library does not do yet is handled here, or listed:
+
+- **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes. The player therefore waits, polling the publication's latest written location, until its last report is written (at most 6 s), and only then ends the track.
+- **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
+- **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
+- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/cmcd` reads and writes them itself.
+- **Collector:** the catalog's `token` is not checked, and `moqtail-rs` reads a whole object before the collector's 64 KiB limit applies. See [collector.md](collector.md#limits).
+
+## License
+
+Apache-2.0, see [LICENSE](../LICENSE).
