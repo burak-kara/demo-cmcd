@@ -188,6 +188,9 @@ export class CmcdPlayerMetrics {
     }
     const mtpKbps = Math.round((this.#throughput.throughput * 8) / 1000);
     const playhead = this.#playheadWallClock();
+    // Latency compares the publisher's clock with this one (docs/README.md, Known limitations).
+    // A negative value means they disagree: the latency is unknown, so it is omitted (CTA-5004-B §3).
+    const latency = playhead === undefined ? undefined : Date.now() - playhead;
 
     return {
       bg: document.hidden,
@@ -198,7 +201,7 @@ export class CmcdPlayerMetrics {
       cid: this.#cid,
       dfa: this.#droppedBase + this.#droppedFrames(),
       lb: perRole(low),
-      ltc: playhead === undefined ? undefined : Date.now() - playhead,
+      ltc: latency !== undefined && latency >= 0 ? latency : undefined,
       msd: this.#msd,
       // Below 50 kbps the mandated 100 kbps rounding yields 0, which reads as unknown.
       mtp: mtpKbps >= 50 ? [{ value: mtpKbps }] : undefined,

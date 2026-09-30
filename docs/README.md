@@ -109,6 +109,9 @@ The demo uses MOQtail as it is on `main`. What the pinned library does not do ye
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
 - **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/cmcd` reads and writes them itself.
 - **Collector:** the catalog's `token` is not checked, and `moqtail-rs` reads a whole object before the collector's 64 KiB limit applies. See [collector.md](collector.md#limits).
+- **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` ([collector.md](collector.md#storage)).
+- **Track switch reconnects.** Changing tracks disposes the player and connects to the relay again (new MOQT session, catalog, MediaSource), instead of changing subscriptions on one session. The `s` state after a switch, and any switch time derived from the reports, include connection setup; do not present them as the cost of a MOQT subscription change.
+- **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.
 
 ## License
 

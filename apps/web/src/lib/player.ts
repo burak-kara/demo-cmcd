@@ -21,12 +21,12 @@ import {
   GroupOrder,
   Location,
   MoqtObject,
-  Timestamp,
   Tuple,
 } from 'moqtail';
 import { MOQtailClient } from 'moqtail/client';
 import { CMSFCatalog, FetchObject, RequestError, SubgroupObject } from 'moqtail/model';
 import { logger } from '@/lib/logger';
+import { locWallClockMs } from './loc';
 
 interface MOQStreamStruct {
   trackName: string;
@@ -64,17 +64,6 @@ export interface MediaAppendInfo {
   bufferedEnd: number;
   /** LOC Timestamp property of the object in ms since the Unix epoch, if present. */
   locTimestampMs?: number;
-}
-
-/** Reads the LOC Timestamp property. Values above 1e14 are taken as microseconds. */
-function locTimestampMs(object: MoqtObject): number | undefined {
-  for (const pair of object.properties ?? []) {
-    const ts = Timestamp.fromKeyValuePair(pair);
-    if (!ts) continue;
-    const value = Number(ts.timestamp);
-    return value > 1e14 ? value / 1000 : value;
-  }
-  return undefined;
 }
 
 const DefaultOptions: Required<PlayerOptions> = {
@@ -398,7 +387,7 @@ export class Player {
               this.#options.onMediaAppended({
                 role,
                 bufferedEnd: sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1),
-                locTimestampMs: locTimestampMs(object),
+                locTimestampMs: locWallClockMs(object.properties),
               });
             }
 

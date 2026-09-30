@@ -29,6 +29,7 @@ import type { PublisherCatalog } from '@demo-cmcd/cmcd';
 import { cmcdPublishTrack } from './cmcd';
 import FrameClockWorker from './frame-clock.worker?worker';
 import { logger } from './logger';
+import { wallClockUs } from './loc';
 import type { SourceState, PublishStatus } from '../types';
 
 // H.264 High Profile Level 4.0 — resolution and bitrate set at runtime from track settings
@@ -465,7 +466,7 @@ export class Publisher {
         `keyframe → group=${channel.groupId} payload=${payload.byteLength}B`,
       );
     }
-    const properties = new LOCProperties().addTimestamp(Date.now());
+    const properties = new LOCProperties().addTimestamp(wallClockUs());
     if (video) properties.addVideoFrameMarking(isKey ? 1 : 0);
     const headers = properties.build();
 

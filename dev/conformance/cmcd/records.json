@@ -176,6 +176,18 @@
       "valid": false,
       "note": "string item in an integer list"
     },
+    { "key": "ltc", "value": 999999999999999, "valid": true, "note": "largest SFV integer (RFC 8941 §3.3.1)" },
+    { "key": "ltc", "value": "-999999999999999", "valid": true },
+    {
+      "key": "ltc",
+      "value": 1000000000000000,
+      "valid": false,
+      "note": "SFV integers have at most 15 digits (RFC 8941 §3.3.1)"
+    },
+    { "key": "ltc", "value": "1000000000000000", "valid": false, "note": "16 digits" },
+    { "key": "ltc", "value": 1e300, "valid": false, "note": "integral double far outside the SFV range" },
+    { "key": "bl", "value": 1000000000000000, "valid": false, "note": "bare list value outside the SFV range" },
+    { "key": "bl", "value": "(1000000000000000)", "valid": false, "note": "16-digit list item" },
     {
       "key": "ec",
       "value": "(\"E1\" \"E 2\")",

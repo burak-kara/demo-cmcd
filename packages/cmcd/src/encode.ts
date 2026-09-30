@@ -45,6 +45,16 @@ const SFV_STRING_CHARS = /^[\x20-\x7e]*$/
 /** An SFV decimal (RFC 8941 §3.3.2 shape): optional minus, digits, optional fraction. No exponent or hex. */
 const SFV_DECIMAL = /^-?\d+(\.\d+)?$/
 
+/** An SFV integer (RFC 8941 §3.3.1): optional minus, then 1 to 15 digits. */
+const SFV_INTEGER = /^-?\d{1,15}$/
+
+/** Largest magnitude of an SFV integer (RFC 8941 §3.3.1). */
+const SFV_INTEGER_MAX = 999_999_999_999_999
+
+function isSfvInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= SFV_INTEGER_MAX
+}
+
 /**
  * Serializes an inner list as a Structured Field Value (RFC 8941), e.g. `(5000;v 320;a)`.
  * Integer items are rounded per key; string items are quoted and escaped.
@@ -115,7 +125,7 @@ export function parseInnerList(
     const type = params.map((p) => p.split('=')[0]!).find(isCmcdObjectType)
     let value: number | string | undefined
     if (kind === 'integer') {
-      value = /^-?\d+$/.test(bare) ? Number(bare) : undefined
+      value = SFV_INTEGER.test(bare) ? Number(bare) : undefined
     } else {
       value = unquote(bare)
     }
@@ -149,8 +159,11 @@ export function encodeCmcdData(data: CmcdData): Record<string, CmcdJsonValue> {
 
 function encodeValue(key: CmcdKey, value: unknown): CmcdJsonValue | undefined {
   switch (CMCD_KEY_TYPES[key]) {
-    case 'integer':
-      return typeof value === 'number' && Number.isFinite(value) ? roundInteger(key, value) : undefined
+    case 'integer': {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+      const rounded = roundInteger(key, value)
+      return isSfvInteger(rounded) ? rounded : undefined
+    }
     case 'decimal': {
       if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
       const rounded = Math.round(value * 1000) / 1000
@@ -174,7 +187,9 @@ function encodeValue(key: CmcdKey, value: unknown): CmcdJsonValue | undefined {
           typeof item === 'object' &&
           item !== null &&
           typeof item.value === itemKind &&
-          (itemKind === 'string' ? SFV_STRING_CHARS.test(item.value as string) : Number.isFinite(item.value as number)),
+          (itemKind === 'string'
+            ? SFV_STRING_CHARS.test(item.value as string)
+            : isSfvInteger(roundInteger(key, item.value as number))),
       )
       return valid ? formatInnerList(key, value as CmcdListItem<number | string>[]) : undefined
     }
@@ -201,8 +216,8 @@ export function decodeCmcdData(raw: Record<string, unknown>): CmcdData {
 function decodeValue(key: CmcdKey, value: unknown): unknown {
   switch (CMCD_KEY_TYPES[key]) {
     case 'integer': {
-      const n = typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value
-      return typeof n === 'number' && Number.isInteger(n) ? n : undefined
+      const n = typeof value === 'string' && SFV_INTEGER.test(value) ? Number(value) : value
+      return isSfvInteger(n) ? n : undefined
     }
     case 'decimal': {
       const n = typeof value === 'string' && SFV_DECIMAL.test(value) ? Number(value) : value
@@ -221,7 +236,7 @@ function decodeValue(key: CmcdKey, value: unknown): unknown {
       return max !== undefined && s.length > max ? undefined : s
     }
     case 'integerList':
-      if (typeof value === 'number') return Number.isInteger(value) ? [{ value }] : undefined
+      if (typeof value === 'number') return isSfvInteger(value) ? [{ value }] : undefined
       return typeof value === 'string' ? parseInnerList(value, 'integer') : undefined
     case 'stringList':
       return typeof value === 'string' ? parseInnerList(value, 'string') : undefined
@@ -276,6 +291,11 @@ if (import.meta.vitest) {
   })
 
   describe('encodeCmcdData', () => {
+    it('drops integers outside the SFV range (RFC 8941 §3.3.1)', () => {
+      expect(encodeCmcdData({ ltc: 1e15, dfa: 999_999_999_999_999 })).toEqual({ dfa: 999_999_999_999_999 })
+      expect(encodeCmcdData({ bl: [{ value: 1e15 }] })).toEqual({})
+    })
+
     it('encodes the draft §4.2.1 record example in alphabetical key order', () => {
       const encoded = encodeCmcdData({
         v: 2,

@@ -92,13 +92,17 @@ fn key_type(key: &str) -> Option<ValueType> {
   KEYS.iter().find(|(k, _)| *k == key).map(|(_, ty)| *ty)
 }
 
-/// JavaScript parses `2.0` as the integer 2, so an integral float is an integer here too,
-/// to match the TypeScript receiver.
+/// Largest magnitude of an SFV integer (RFC 8941 §3.3.1): 15 decimal digits.
+const SFV_INTEGER_MAX: f64 = 999_999_999_999_999.0;
+
+/// An integral JSON number in the SFV integer range. JavaScript parses `2.0` as the integer 2,
+/// so an integral float is an integer here too, to match the TypeScript receiver.
 fn is_integer_number(n: &Number) -> bool {
-  n.is_i64()
-    || n
-      .as_f64()
-      .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f.abs() < i64::MAX as f64)
+  let value = n
+    .as_i64()
+    .map(|i| i as f64)
+    .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0));
+  value.is_some_and(|f| f.abs() <= SFV_INTEGER_MAX)
 }
 
 fn is_digits(s: &str) -> bool {

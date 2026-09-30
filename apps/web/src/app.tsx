@@ -312,6 +312,8 @@ export function App() {
     }
   }, [disposePlayer, initializePlaybackSession, namespace, startCmcd, stopCmcd]);
 
+  // A switch disposes the player and reconnects (docs/README.md, Known limitations): Player has
+  // no in-session track change.
   const startPlayback = useCallback(
     async (videoTrack: string | null, audioTrack: string | null) => {
       if (!videoRef.current) return;

@@ -31,6 +31,16 @@ const track = (name: string, bitrate: number): CMSFTrack =>
   ({ name, role: 'video', packaging: 'cmaf', bitrate }) as CMSFTrack;
 
 describe('CmcdPlayerMetrics', () => {
+  it('omits ltc when the publisher clock runs ahead of this one', () => {
+    const { video, metrics } = setup();
+    Object.defineProperty(video, 'currentTime', { value: 1, writable: true });
+    // Stamped 5 s in the future: the publisher's clock is ahead of the viewer's.
+    metrics.onMediaAppended({ role: 'video', bufferedEnd: 1, locTimestampMs: Date.now() + 5000 });
+    const snap = metrics.snapshot();
+    expect(snap.pt).toBeGreaterThan(Date.now());
+    expect(snap.ltc).toBeUndefined();
+  });
+
   it('reports pr 0 unless playing (CTA-5004-B pr)', () => {
     const { video, metrics, fire } = setup();
     expect(metrics.snapshot().pr).toBe(0);

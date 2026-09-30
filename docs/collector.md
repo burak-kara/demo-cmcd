@@ -182,6 +182,8 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 | `sid`                             | the session id, also a column of its own because the table is sorted by it                                     |
 | `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                               |
 
+`data.ltc` and `data.pt` compare the player's clock with the publisher's; they are only as accurate as those two clocks agree (see Known limitations in [README.md](README.md#known-limitations)).
+
 ### Every CMCD key is a typed column of `data`
 
 `data` declares all 28 CMCD keys, each with a fixed type, so ClickHouse stores each key as its own column: `data.ltc`, `data.sta`, `data.bl`, `data.pr`, and so on. Read them like any other column, e.g. `SELECT data.ltc`.
