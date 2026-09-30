@@ -1,0 +1,22 @@
+{
+  "name": "demo-cmcd",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "vendor/moqtail/libs/moqtail-ts",
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "setup": "npm --workspace moqtail run transpile",
+    "build": "npm --workspace @demo-cmcd/cmcd run build && npm --workspace web run build",
+    "test": "npm --workspace @demo-cmcd/cmcd run test -- run && npm --workspace web run test -- run",
+    "format": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "^3.9.6"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

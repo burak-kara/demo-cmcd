@@ -410,3 +410,23 @@ Cargo.lock
 
 # Other
 *.svg
+
+# demo-cmcd
+# Cargo.lock is committed: cmcd-collector is a binary.
+!Cargo.lock
+
+# Dependencies and build output
+node_modules/
+dist/
+target/
+
+# Local TLS certificates (see docs/README.md)
+cert/*.pem
+
+# Editors and OS
+.DS_Store
+.vscode/
+.idea/
+
+# Logs
+*.log

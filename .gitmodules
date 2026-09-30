@@ -1,0 +1,3 @@
+[submodule "vendor/moqtail"]
+	path = vendor/moqtail
+	url = https://github.com/moqtail/moqtail

@@ -1,0 +1,9 @@
+[workspace]
+members = ["apps/collector"]
+# The pinned moqtail checkout is its own workspace; its crates are path dependencies here.
+exclude = ["vendor"]
+resolver = "2"
+
+[workspace.dependencies]
+# Same version and features as vendor/moqtail/Cargo.toml, so both builds share one wtransport.
+wtransport = { version = "0.7.2", features = ["quinn"] }
