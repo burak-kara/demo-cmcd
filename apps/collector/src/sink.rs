@@ -1,0 +1,278 @@
+// Copyright 2026 The MOQtail Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Writes records to ClickHouse in batches, off the path that receives them.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use clickhouse::Client;
+use clickhouse::inserter::Inserter;
+use tokio::sync::{mpsc, oneshot};
+use tracing::{error, info, warn};
+
+use crate::LogThrottle;
+use crate::record::RecordRow;
+
+/// The database and table `schema.sql` creates.
+pub const DATABASE: &str = "cmcd";
+const TABLE: &str = "records";
+
+const SCHEMA: &str = include_str!("../schema.sql");
+
+/// Rows queued for the writer. When it falls behind, further rows are dropped.
+pub const QUEUE_CAPACITY: usize = 8192;
+
+/// A batch is sent once it holds this many rows, or once it is this old.
+const BATCH_ROWS: u64 = 10_000;
+const BATCH_PERIOD: Duration = Duration::from_secs(1);
+
+static DROPPED: LogThrottle = LogThrottle::new();
+static WRITE_FAILURES: LogThrottle = LogThrottle::new();
+static WRITER_GONE: AtomicBool = AtomicBool::new(false);
+
+/// The statements of `schema.sql`: comment lines dropped, each statement ending at a
+/// line that ends with `;` (a `;` inside a line, as in a COMMENT string, does not end one).
+fn schema_statements() -> Vec<String> {
+  let mut statements = Vec::new();
+  let mut current = String::new();
+  for line in SCHEMA.lines() {
+    if line.trim_start().starts_with("--") {
+      continue;
+    }
+    match line.trim_end().strip_suffix(';') {
+      Some(last) => {
+        current.push_str(last);
+        statements.push(std::mem::take(&mut current).trim().to_string());
+      }
+      None => {
+        current.push_str(line);
+        current.push('\n');
+      }
+    }
+  }
+  statements
+}
+
+/// Creates the database and table if they do not exist. `client` must not select a
+/// database, since the first statement creates it.
+pub async fn apply_schema(client: &Client) -> clickhouse::error::Result<()> {
+  for statement in schema_statements() {
+    client.query(&statement).execute().await?;
+  }
+  Ok(())
+}
+
+/// Hands rows to the writer task.
+#[derive(Clone)]
+pub struct Sink {
+  rows: mpsc::Sender<RecordRow>,
+}
+
+impl Sink {
+  pub fn new(capacity: usize) -> (Self, mpsc::Receiver<RecordRow>) {
+    let (rows, rx) = mpsc::channel(capacity);
+    (Self { rows }, rx)
+  }
+
+  /// Queues `row`. Never waits: when the writer is behind, the row is dropped, so a
+  /// flood of reports cannot hold up the connections they arrive on.
+  pub fn push(&self, row: RecordRow) {
+    match self.rows.try_send(row) {
+      Ok(()) => {}
+      Err(mpsc::error::TrySendError::Full(_)) => {
+        if let Some(dropped) = DROPPED.hit() {
+          warn!(dropped, "ClickHouse writer is behind, CMCD records dropped");
+        }
+      }
+      Err(mpsc::error::TrySendError::Closed(_)) => {
+        if !WRITER_GONE.swap(true, Ordering::Relaxed) {
+          error!("ClickHouse writer has stopped, CMCD records are no longer stored");
+        }
+      }
+    }
+  }
+}
+
+/// Writes queued rows to `records` in batches until `shutdown` fires or every `Sink` is
+/// gone, then sends what is left. A batch that fails is lost and counted: records are
+/// best-effort reports, and holding them would only move the backlog into memory.
+pub async fn run_writer(
+  client: Client,
+  mut rows: mpsc::Receiver<RecordRow>,
+  mut shutdown: oneshot::Receiver<()>,
+) {
+  // Rows carry `data` as a JSON string, which the `JSON` column parses. The client's own
+  // row check is off: clickhouse 0.15 cannot check a `JSON(...)` column with type hints
+  // and rejects every row. The server still checks each value against its type.
+  let client = client
+    .with_validation(false)
+    .with_setting("input_format_binary_read_json_as_string", "1");
+  let new_inserter = || {
+    client
+      .inserter::<RecordRow>(TABLE)
+      .with_max_rows(BATCH_ROWS)
+      .with_period(Some(BATCH_PERIOD))
+  };
+  let mut inserter = new_inserter();
+  // Rows written into the current batch and not yet sent.
+  let mut unsent: u64 = 0;
+  loop {
+    let wait = inserter.time_left().unwrap_or(BATCH_PERIOD);
+    let row = tokio::select! {
+      _ = &mut shutdown => break,
+      next = tokio::time::timeout(wait, rows.recv()) => match next {
+        Ok(Some(row)) => Some(row),
+        Ok(None) => break,
+        // The batch is due: fall through to commit it.
+        Err(_) => None,
+      },
+    };
+    if let Err(e) = write(&mut inserter, row.as_ref(), &mut unsent).await {
+      fail(&e, &mut unsent);
+      inserter = new_inserter();
+    }
+  }
+
+  // Sends what is queued, then ends the last batch.
+  while let Ok(row) = rows.try_recv() {
+    if let Err(e) = inserter.write(&row).await {
+      fail(&e, &mut unsent);
+      return;
+    }
+    unsent += 1;
+  }
+  match inserter.end().await {
+    Ok(sent) => info!(rows = sent.rows, "ClickHouse writer stopped"),
+    Err(e) => fail(&e, &mut unsent),
+  }
+}
+
+/// Adds `row` to the batch, then sends the batch if it is full or due.
+async fn write(
+  inserter: &mut Inserter<RecordRow>,
+  row: Option<&RecordRow>,
+  unsent: &mut u64,
+) -> clickhouse::error::Result<()> {
+  if let Some(row) = row {
+    inserter.write(row).await?;
+    *unsent += 1;
+  }
+  let sent = inserter.commit().await?;
+  if sent.transactions > 0 {
+    *unsent = 0;
+  }
+  Ok(())
+}
+
+fn fail(e: &clickhouse::error::Error, unsent: &mut u64) {
+  let lost = std::mem::take(unsent);
+  if let Some(failures) = WRITE_FAILURES.hit() {
+    error!(
+      failures,
+      lost, "failed to write CMCD records to ClickHouse: {e}"
+    );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::record::{Origin, parse_payload};
+
+  fn row(group: u64) -> RecordRow {
+    let origin = Origin {
+      namespace: "cmcd/a".to_string(),
+      player: "p".to_string(),
+      group,
+    };
+    let parsed =
+      parse_payload(br#"{"t":1,"data":{"v":2,"e":"t","bl":"(4100;v 900;a)","ltc":812}}"#).unwrap();
+    // Now, not a fixed instant: the table's TTL drops rows older than 30 days.
+    let now = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_millis() as i64;
+    RecordRow::new(&origin, now, &parsed.records[0])
+  }
+
+  #[test]
+  fn splits_the_schema_into_its_statements() {
+    let statements = schema_statements();
+    assert_eq!(statements.len(), 2);
+    assert_eq!(statements[0], "CREATE DATABASE IF NOT EXISTS cmcd");
+    assert!(statements[1].starts_with("CREATE TABLE IF NOT EXISTS cmcd.records ("));
+    assert!(statements[1].contains("data JSON("));
+    assert!(statements[1].ends_with("INTERVAL 30 DAY"));
+    // `Client::query` binds `?`, so the schema must not contain one.
+    assert!(!SCHEMA.contains('?'));
+  }
+
+  #[tokio::test]
+  async fn push_never_waits_for_a_full_writer() {
+    let (sink, mut rx) = Sink::new(1);
+    sink.push(row(1));
+    // The queue is full: this one is dropped at once instead of waiting.
+    tokio::time::timeout(Duration::from_millis(100), async { sink.push(row(2)) })
+      .await
+      .unwrap();
+    assert_eq!(rx.recv().await.unwrap().group_id, 1);
+    assert!(rx.try_recv().is_err());
+  }
+
+  /// Round trip through a real ClickHouse, e.g. the one in `deploy/compose.yaml`:
+  /// `CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored`.
+  #[tokio::test]
+  #[ignore = "needs a ClickHouse server"]
+  async fn stores_rows_in_clickhouse() {
+    let url = std::env::var("CMCD_CLICKHOUSE_URL").expect("CMCD_CLICKHOUSE_URL");
+    let password = std::env::var("CMCD_CLICKHOUSE_PASSWORD").unwrap_or_default();
+    let server = Client::default()
+      .with_url(url)
+      .with_user("default")
+      .with_password(password);
+    apply_schema(&server).await.unwrap();
+    let client = server.with_database(DATABASE);
+
+    let player = format!("test-{}", std::process::id());
+    let (sink, rx) = Sink::new(QUEUE_CAPACITY);
+    let (stop, shutdown) = oneshot::channel();
+    let writer = tokio::spawn(run_writer(client.clone(), rx, shutdown));
+    for group in 0..3 {
+      let mut row = row(group);
+      row.player = player.clone();
+      sink.push(row);
+    }
+    // Let the writer take the rows before it is stopped.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(()).unwrap();
+    writer.await.unwrap();
+
+    // Keys are typed sub-columns of `data`, and the shorthand columns read from them.
+    type Stored = (u64, i64, Option<i64>, Option<i64>, Option<i64>);
+    let stored: Vec<Stored> = client
+      .query(
+        "SELECT group_id, data.bl['a'], data.ltc, bl, msd FROM records \
+         WHERE player = ? ORDER BY group_id",
+      )
+      .bind(&player)
+      .fetch_all()
+      .await
+      .unwrap();
+    let expected: Vec<_> = (0..3)
+      .map(|g| (g, 900, Some(812), Some(4100), None))
+      .collect();
+    assert_eq!(stored, expected);
+  }
+}

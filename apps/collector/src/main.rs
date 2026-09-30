@@ -1,0 +1,223 @@
+// Copyright 2026 The MOQtail Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+mod config;
+mod record;
+mod session;
+mod sink;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use moqtail::model::control::constant::SUPPORTED_VERSIONS;
+use moqtail::transport::connection::TransportConnection;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Semaphore, oneshot};
+use tracing::{debug, error, info, warn};
+use tracing_subscriber::EnvFilter;
+use wtransport::endpoint::{IncomingSessionFuture, SessionRequest};
+use wtransport::quinn;
+
+use crate::config::Cli;
+use crate::session::Collector;
+use crate::sink::Sink;
+
+/// How long queued records may take to reach ClickHouse on shutdown.
+const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Shortest time between two lines of one [`LogThrottle`].
+const LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Rate-limits one warning, so that a stream of bad reports cannot flood the log while every
+/// occurrence is still counted.
+pub(crate) struct LogThrottle {
+  /// Occurrences not yet logged, and when the last line was logged.
+  state: Mutex<(u64, Option<Instant>)>,
+}
+
+impl LogThrottle {
+  pub const fn new() -> Self {
+    Self {
+      state: Mutex::new((0, None)),
+    }
+  }
+
+  /// Counts one occurrence. Returns the occurrences since the last line when this one
+  /// should be logged: the first, then at most one per [`LOG_INTERVAL`].
+  pub fn hit(&self) -> Option<u64> {
+    self.hit_at(Instant::now())
+  }
+
+  fn hit_at(&self, now: Instant) -> Option<u64> {
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let (count, last) = &mut *state;
+    *count += 1;
+    if last.is_some_and(|at| now.duration_since(at) < LOG_INTERVAL) {
+      return None;
+    }
+    *last = Some(now);
+    Some(std::mem::take(count))
+  }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+  tracing_subscriber::fmt()
+    .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+    .init();
+  let cli = Cli::parse();
+
+  let password = std::env::var("CMCD_CLICKHOUSE_PASSWORD").unwrap_or_default();
+  let server = clickhouse::Client::default()
+    .with_url(&cli.clickhouse_url)
+    .with_user(&cli.clickhouse_user)
+    .with_password(password);
+  sink::apply_schema(&server)
+    .await
+    .with_context(|| format!("applying the schema on {}", cli.clickhouse_url))?;
+  let (sink, rows) = Sink::new(sink::QUEUE_CAPACITY);
+  let (stop_writer, shutdown) = oneshot::channel();
+  let writer = tokio::spawn(sink::run_writer(
+    server.with_database(sink::DATABASE),
+    rows,
+    shutdown,
+  ));
+
+  let endpoint = cli.endpoint().await.context("starting the QUIC endpoint")?;
+  let collector = Arc::new(Collector {
+    prefix: cli.namespace_prefix.clone(),
+    max_publications: cli.max_publications as usize,
+    sink,
+  });
+  let connections = Arc::new(Semaphore::new(cli.max_connections));
+  let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
+  info!(
+    "{} listening on UDP port {} (WebTransport https://, raw QUIC moqt://), namespace prefix {}, storing in {}",
+    env!("CMCD_COLLECTOR_VERSION"),
+    cli.port,
+    cli.namespace_prefix.to_utf8_path(),
+    cli.clickhouse_url,
+  );
+
+  loop {
+    tokio::select! {
+      _ = tokio::signal::ctrl_c() => break,
+      _ = sigterm.recv() => break,
+      incoming = endpoint.accept() => {
+        let Some(incoming) = incoming else { break };
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+          warn!(remote = %incoming.remote_address(), "connection limit reached, refusing");
+          incoming.refuse();
+          continue;
+        };
+        let collector = collector.clone();
+        tokio::spawn(async move {
+          if let Err(e) = accept(incoming, collector).await {
+            debug!("connection failed: {e:#}");
+          }
+          drop(permit);
+        });
+      }
+    }
+  }
+
+  info!("shutting down");
+  endpoint.close(0u32.into(), b"collector shutting down");
+  let _ = stop_writer.send(());
+  match tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, writer).await {
+    Ok(Ok(())) => {}
+    Ok(Err(e)) => error!("ClickHouse writer failed, queued CMCD records dropped: {e}"),
+    Err(_) => {
+      warn!("queued CMCD records not written within {SHUTDOWN_FLUSH_TIMEOUT:?}, dropped")
+    }
+  }
+  Ok(())
+}
+
+/// Demultiplexes a connection by its ALPN: `h3` is WebTransport, anything else a MOQT
+/// version over raw QUIC. Then serves it.
+async fn accept(incoming: quinn::Incoming, collector: Arc<Collector>) -> Result<()> {
+  let mut connecting = incoming.accept()?;
+  let protocol = connecting
+    .handshake_data()
+    .await?
+    .downcast::<quinn::crypto::rustls::HandshakeData>()
+    .ok()
+    .and_then(|data| data.protocol);
+  let connection = match protocol.as_deref() {
+    Some(b"h3") => {
+      let request = IncomingSessionFuture::with_quic_connecting(connecting).await?;
+      accept_webtransport(request).await?
+    }
+    Some(_) => TransportConnection::Quic(connecting.await?),
+    None => anyhow::bail!("no ALPN protocol negotiated"),
+  };
+  session::serve(connection, collector).await;
+  Ok(())
+}
+
+/// Picks the MOQT version from the client's `wt-available-protocols` header.
+async fn accept_webtransport(request: SessionRequest) -> Result<TransportConnection> {
+  let offered: Vec<String> = request
+    .headers()
+    .get("wt-available-protocols")
+    .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
+    .unwrap_or_default();
+  let Some(version) = select_version(&offered) else {
+    request.forbidden().await;
+    anyhow::bail!("no supported MOQT version offered: {offered:?}");
+  };
+  let headers = HashMap::from([("wt-protocol".to_string(), format!("\"{version}\""))]);
+  Ok(TransportConnection::WebTransport(
+    request.accept_with_headers(headers).await?,
+  ))
+}
+
+/// The first supported version the client offers. Offered protocols are quoted strings.
+fn select_version(offered: &[impl AsRef<str>]) -> Option<&'static str> {
+  SUPPORTED_VERSIONS
+    .split(',')
+    .map(str::trim)
+    .find(|v| offered.iter().any(|p| p.as_ref() == format!("\"{v}\"")))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn logs_at_most_once_per_interval_with_the_count_since() {
+    let throttle = LogThrottle::new();
+    let start = Instant::now();
+    assert_eq!(throttle.hit_at(start), Some(1));
+    for _ in 0..5 {
+      assert_eq!(throttle.hit_at(start + Duration::from_secs(1)), None);
+    }
+    assert_eq!(throttle.hit_at(start + LOG_INTERVAL), Some(6));
+    // A later incident is logged at once, however many came before.
+    assert_eq!(throttle.hit_at(start + LOG_INTERVAL * 5), Some(1));
+  }
+
+  #[test]
+  fn selects_a_quoted_supported_version() {
+    let supported = SUPPORTED_VERSIONS.split(',').next().unwrap().trim();
+    let quoted = format!("\"{supported}\"");
+    assert_eq!(select_version(&["\"moqt-0\"", &quoted]), Some(supported));
+    assert_eq!(select_version(&[supported]), None);
+    assert_eq!(select_version(&[""; 0]), None);
+  }
+}

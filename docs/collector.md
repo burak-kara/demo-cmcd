@@ -1,0 +1,295 @@
+# CMCD collector
+
+`cmcd-collector` receives the CMCD v2 reports (CTA-5004-B Event Mode) that players publish over MOQT ([draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/)) and stores them in ClickHouse. A Grafana dashboard shows them.
+
+- [How players reach it](#how-players-reach-it)
+- [Prerequisites](#prerequisites)
+- [Start it](#start-it)
+- [Use it](#use-it)
+- [Check that it works](#check-that-it-works)
+- [Stop it](#stop-it)
+- [Options](#options)
+- [Storage](#storage)
+- [Troubleshooting](#troubleshooting)
+- [Limits](#limits)
+- [Development](#development)
+
+## How players reach it
+
+The relay takes no part. The publisher's catalog lists a CMCD publish track whose `connectionUri` names the collector. MSF-01 §5.2.36 says that a player then "MUST establish a new MOQT connection to this URI for publishing the track data".
+
+```
+publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
+                                                                        │ PUBLISH cmcd/<ns>/<player-id>
+                                                                        ▼
+                                           collector ──► ClickHouse ──► Grafana
+```
+
+Each player keeps watching through the relay. For its reports, it opens a second MOQT session, to the collector, and publishes its CMCD track there. The collector:
+
+- completes SETUP;
+- answers a PUBLISH under its namespace prefix with PUBLISH_OK (forward = 1);
+- reads the track's objects from subgroup streams and datagrams;
+- refuses every other request.
+
+Each object is an Event Timeline document. Its records are checked the way `packages/cmcd` checks them: both are tested against `dev/conformance/cmcd/records.json`. Records that pass are written to ClickHouse in batches.
+
+## Prerequisites
+
+- **Docker** with Compose, for ClickHouse and Grafana.
+- **A Rust toolchain**, to build and run the collector.
+- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector needs a trusted certificate, just as the relay does. It uses the same mkcert certificate as the relay, `cert/cert.pem` and `cert/key.pem`; the [README](README.md) shows how to create it. The certificate must cover the host players connect to (`localhost` for local runs).
+
+Run every command below from the repository root. The default certificate paths are relative to it.
+
+## Start it
+
+1. **Start ClickHouse (port 8123) and Grafana (port 3000).** Both bind to localhost only.
+
+   ```bash
+   docker compose -f deploy/compose.yaml up -d
+   ```
+
+   The ClickHouse password defaults to `cmcd`. To choose your own, set `CMCD_CLICKHOUSE_PASSWORD` for this command and for the collector.
+
+2. **Start the collector.** It listens on UDP 4443 for both WebTransport and raw QUIC, and creates the `cmcd` database and its table at startup:
+
+   ```bash
+   CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector
+   ```
+
+   Once ready, it logs:
+
+   ```
+   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123
+   ```
+
+   It exits at once if it cannot reach ClickHouse or load the certificate. The error names which one.
+
+## Use it
+
+### With the demo client (`apps/web`)
+
+1. Start a relay and the client, as the [README](README.md) describes.
+2. On the **Publish** tab, choose a source and keep **Request CMCD from viewers** on.
+3. Set **CMCD collector** to the collector's URL: `moqt://localhost:4443` for a local collector. Viewers on other machines need a URL they can reach, and the certificate must cover that host.
+4. Click **Go Live**, then open the watch URL and click **Connect**.
+
+Each viewer's **Watch** tab lists its CMCD target, `→ cmcd/<namespace>`, with the number of reports sent. Keep viewer windows visible: Chrome defers media playback in hidden tabs, and until playback starts a player reports only `sta=s` (starting).
+
+If you leave the **CMCD collector** field empty, viewers publish their CMCD track on the relay instead, and nothing collects it.
+
+### With any other publisher
+
+Add a CMCD entry to `publishTracks` in the catalog, with `connectionUri` pointing at the collector. Its namespace must start with the collector's prefix (`cmcd` by default):
+
+```json
+"publishTracks": [
+  {
+    "namespace": "cmcd/<your content namespace>",
+    "name": "%player-id%",
+    "packaging": "eventtimeline",
+    "eventType": "urn:cta:cmcd:2026",
+    "mimeType": "application/json",
+    "connectionUri": "moqt://collector.example.com:4443",
+    "cmcdConfig": {
+      "events": ["t", "ps", "e"],
+      "interval": 5000,
+      "enabledKeys": ["sid", "bl", "br", "mtp", "ltc", "msd", "sta", "bsa", "bsda"]
+    }
+  }
+]
+```
+
+Any player that implements the CMCD draft sends its reports there. The collector does not care which player sent them, only that the namespace is under its prefix.
+
+### Watch the dashboard
+
+Open <http://localhost:3000>. The **CMCD** dashboard is the home page and refreshes every 5 seconds. Viewers need no login; `admin`/`admin` can edit.
+
+| Panel                                           | Shows                                                                                            |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Live sessions                                   | sessions that reported in the last 20 s                                                          |
+| Playback state of live sessions                 | each live session's latest `sta` (playing, rebuffering, paused, …)                               |
+| Startup delay (msd)                             | mean ± std of each session's startup delay                                                       |
+| Rebuffers                                       | total rebuffer count and time across sessions                                                    |
+| Now: latest value of each live session          | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session                              |
+| Last 60 s: every record                         | the same, over every record of the last minute                                                   |
+| Buffer length / measured throughput per session | `bl` and `mtp` over time, one line per session, labeled with the first 5 characters of its `sid` |
+| Records                                         | the latest 500 records, with the full JSON of each                                               |
+
+### Query the data yourself
+
+Open a SQL shell in the ClickHouse container:
+
+```bash
+docker exec -it demo-cmcd-clickhouse-1 clickhouse-client --password cmcd
+```
+
+Example queries are in [Storage](#storage).
+
+## Check that it works
+
+With a publisher live and one viewer connected:
+
+1. **Collector log.** Each viewer logs `player connected`, then `CMCD publication accepted namespace="cmcd/…"`. Closing a viewer logs `CMCD publication ended … status=TrackEnded`, then `player disconnected`.
+2. **ClickHouse.** The count grows every few seconds:
+
+   ```bash
+   docker exec demo-cmcd-clickhouse-1 clickhouse-client --password cmcd \
+     -q "SELECT uniqExact(sid) AS sessions, count() AS records FROM cmcd.records"
+   ```
+
+3. **Grafana.** **Live sessions** shows the number of connected viewers.
+
+## Stop it
+
+- The collector: `Ctrl-C`. Before exiting, it writes the records still queued, waiting at most 5 s.
+- ClickHouse and Grafana: `docker compose -f deploy/compose.yaml stop`, which keeps the data. Use `down -v` to delete the stored records too.
+
+## Options
+
+| Option                      | Default                 | Meaning                                                             |
+| --------------------------- | ----------------------- | ------------------------------------------------------------------- |
+| `--port`                    | `4443`                  | UDP port, on all interfaces                                         |
+| `--cert-file`, `--key-file` | `cert/*.pem`            | TLS certificate and key                                             |
+| `--namespace-prefix`        | `cmcd`                  | only tracks under this prefix are accepted                          |
+| `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface                                           |
+| `--clickhouse-user`         | `default`               | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
+| `--max-connections`         | `10000`                 | connections served at once; more are refused                        |
+| `--max-publications`        | `16`                    | PUBLISH requests accepted per connection                            |
+
+The ClickHouse client is built without TLS, so `--clickhouse-url` must be `http://`.
+
+`RUST_LOG` sets the log level (default `info`). At `debug`, every record is logged.
+
+For example, to accept `metrics/…` tracks on port 5443 against another ClickHouse server:
+
+```bash
+CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
+  --port 5443 --namespace-prefix metrics --clickhouse-url http://clickhouse.internal:8123
+```
+
+## Storage
+
+`apps/collector/schema.sql` creates `cmcd.records`, one row per record.
+
+| Column                            | Contents                                                                                                       |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `received_at`                     | the collector's clock; aggregate by it, because players' clocks can be skewed                                  |
+| `ts`                              | the record's own index `t`, on the player's clock                                                              |
+| `namespace`, `player`, `group_id` | the track the record came on (`player` is its name, resolved from `%player-id%`) and the group that carried it |
+| `sid`                             | the session id, also a column of its own because the table is sorted by it                                     |
+| `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                               |
+
+### Every CMCD key is a typed column of `data`
+
+`data` declares all 28 CMCD keys, each with a fixed type, so ClickHouse stores each key as its own column: `data.ltc`, `data.sta`, `data.bl`, `data.pr`, and so on. Read them like any other column, e.g. `SELECT data.ltc`.
+
+The collector stores every key in one form, whether the player sent it as typed JSON or as SFV strings:
+
+| CMCD type    | Keys                                      | Stored as                                            | Example                                 |
+| ------------ | ----------------------------------------- | ---------------------------------------------------- | --------------------------------------- |
+| integer      | `dfa ltc msd pt sn v`                     | `Nullable(Int64)`                                    | `"812"` or `812` → `812`                |
+| decimal      | `pr`                                      | `Nullable(Float64)`                                  | `"1.5"` → `1.5`                         |
+| boolean      | `bg bs`                                   | `Nullable(Bool)`                                     | `"?1"` or `true` → `true`               |
+| token        | `e sta st`                                | `LowCardinality(Nullable(String))`                   | `"p"`                                   |
+| string       | `cen cid cs sid`                          | `Nullable(String)`                                   | `"\"abc\""` → `abc`                     |
+| integer list | `bl br bsa bsd bsda lb mtp pb tb tbl tpb` | `Map(LowCardinality(String), Int64)`, by object type | `(4100;v 900;a)` → `{'v':4100,'a':900}` |
+| string list  | `ec`                                      | `Array(String)`                                      | `("E1" "E2")` → `['E1','E2']`           |
+
+- An absent key reads as `NULL`, or as an empty map or array for lists, so a real `0` stays distinguishable from a missing value. Aggregates such as `avg` skip NULLs.
+- In an integer list, each item goes under its CTA-5004-B object type (`m a v av i c tt k o`). Items of the same type are summed. Items without an object type go under `'_'`, so a plain `mtp=25400` becomes `{'_':25400}`. Other parameters are ignored, so players cannot add map keys of their own.
+
+### Shorthand columns
+
+For the most used keys, the table also has columns computed from `data` when read. They take no storage.
+
+| Column                              | Value                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| `cid`, `event`, `sta`, `ltc`, `msd` | `data.cid`, `data.e`, `data.sta`, `data.ltc`, `data.msd`              |
+| `bl`, `br`, `mtp`, `bsa`, `bsda`    | the list's video (`v`) item, else the sum of all its items, else NULL |
+
+Rows expire after 30 days.
+
+### Example queries
+
+```sql
+-- Sessions that reported in the last 20 seconds
+SELECT uniqExact(sid) FROM cmcd.records WHERE received_at > now64(3) - INTERVAL 20 SECOND;
+
+-- Mean and population std of the video buffer length over the last minute
+SELECT avg(bl), stddevPop(bl) FROM cmcd.records WHERE received_at > now() - INTERVAL 1 MINUTE;
+
+-- Audio and video buffer length separately
+SELECT sid, avg(data.bl['v']) AS video_ms, avg(data.bl['a']) AS audio_ms
+FROM cmcd.records WHERE mapContains(data.bl, 'a') GROUP BY sid;
+
+-- Rebuffers per session (bsa is a running total, so take each session's latest)
+SELECT sid, argMax(bsa, received_at) AS rebuffers FROM cmcd.records GROUP BY sid;
+
+-- Any other key: playback rate, stream type, error codes
+SELECT data.pr, data.st, data.ec FROM cmcd.records WHERE notEmpty(data.ec);
+
+-- Export for processing elsewhere, one column per key (from clickhouse-client)
+SELECT received_at, sid, data.e AS e, data.sta AS sta, data.bl AS bl, data.ltc AS ltc, data.pr AS pr
+FROM cmcd.records INTO OUTFILE 'cmcd.parquet' FORMAT Parquet;
+```
+
+### Changing the schema
+
+The collector creates the table only if it does not exist, so a change to `schema.sql` does not reach an existing table. Locally, recreate it by dropping the stored records: `docker compose -f deploy/compose.yaml down -v`, then `up -d`, then restart the collector.
+
+## Troubleshooting
+
+| Symptom                                                                       | Cause and fix                                                                                                                                                                  |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The collector exits with `applying the schema on http://localhost:8123`       | ClickHouse is not running, or the password differs. Start the compose stack, and use the same `CMCD_CLICKHOUSE_PASSWORD` for both.                                             |
+| The collector exits with `starting the QUIC endpoint`                         | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port. |
+| The Watch tab shows the CMCD target as failed, and the collector logs nothing | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.       |
+| The collector logs `PUBLISH refused: this collector accepts CMCD tracks only` | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                         |
+| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                   | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                           |
+| The collector logs `ClickHouse writer is behind, CMCD records dropped`        | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                     |
+| Grafana panels show "No data"                                                 | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                 |
+
+## Limits
+
+Reports come from untrusted players.
+
+- A payload over 64 KiB is not parsed or stored. It is still read in full first: `moqtail-rs` has no object size limit yet.
+- A data stream for a track alias that no PUBLISH named is read to its end and dropped.
+- Rows are queued (8192) and written in batches of up to 10 000 rows, or once a second. When ClickHouse falls behind, new rows are dropped rather than held. A batch that fails to write is lost.
+- Repeated problems (oversized or non-JSON payloads, dropped rows, write failures) are logged at most once every 10 seconds per kind, with the count since the previous line, so a noisy player cannot flood the log.
+
+Not done yet:
+
+- Authorization: `apps/web` sends the catalog's `token` as the PUBLISH's AUTHORIZATION TOKEN, but the collector does not check it.
+- The connection setup code is copied from the relay rather than shared through `moqtail-rs`.
+- Local development uses a single ClickHouse user; Grafana has no separate read-only user.
+
+## Development
+
+| Path (under `apps/collector/` unless absolute) | Contents                                                         |
+| ---------------------------------------------- | ---------------------------------------------------------------- |
+| `src/main.rs`                                  | startup, the accept loop, WebTransport or raw QUIC by ALPN       |
+| `src/config.rs`                                | command-line options and the QUIC endpoint                       |
+| `src/session.rs`                               | one player connection: SETUP, PUBLISH admission, reading objects |
+| `src/record.rs`                                | record validation and the row each record becomes                |
+| `src/sink.rs`                                  | the queue and the batched ClickHouse writer                      |
+| `schema.sql`                                   | the `cmcd.records` table                                         |
+| `/deploy/`                                     | the ClickHouse and Grafana stack, with the dashboard             |
+
+Run the tests:
+
+```bash
+cargo test -p cmcd-collector
+```
+
+The ClickHouse round trip is skipped unless you ask for it, and it needs the compose stack running:
+
+```bash
+CMCD_CLICKHOUSE_URL=http://localhost:8123 CMCD_CLICKHOUSE_PASSWORD=cmcd \
+  cargo test -p cmcd-collector -- --ignored
+```
+
+To change what a valid record is, edit `dev/conformance/cmcd/records.json` first, then fix whichever receiver fails (see [conformance.md](conformance.md)).

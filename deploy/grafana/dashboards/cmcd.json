@@ -1,0 +1,346 @@
+{
+  "uid": "cmcd",
+  "title": "CMCD",
+  "tags": ["cmcd", "moqtail"],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "schemaVersion": 41,
+  "editable": true,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Live sessions",
+      "description": "Sessions that reported in the last 20 s.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT uniqExact(namespace, player, sid) AS live\nFROM cmcd.records\nWHERE received_at > now64(3) - INTERVAL 20 SECOND"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "bargauge",
+      "title": "Playback state of live sessions",
+      "description": "The latest reported sta (CTA-5004-B) of each live session.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT\n  transform(sta, ['s', 'p', 'k', 'r', 'a', 'w', 'e', 'f', 'q', 'd'],\n    ['starting', 'playing', 'seeking', 'rebuffering', 'paused', 'waiting', 'ended', 'fatal error', 'quit', 'preloading'],\n    sta) AS state,\n  count() AS sessions\nFROM (\n  SELECT argMaxIf(sta, received_at, sta != '') AS sta\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n  GROUP BY namespace, player, sid\n  HAVING max(received_at) > now64(3) - INTERVAL 20 SECOND\n)\nGROUP BY state\nORDER BY state"
+        }
+      ],
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": true,
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Startup delay (msd)",
+      "description": "Mean \u00b1 population std of each session's startup delay, in ms.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT round(avg(msd)) AS mean, round(stddevPop(msd)) AS std, count() AS sessions\nFROM (\n  SELECT argMax(msd, received_at) AS msd\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n  GROUP BY namespace, player, sid\n)\nWHERE msd IS NOT NULL"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": []
+        },
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Rebuffers",
+      "description": "bsa and bsda are running totals per session, so each session's latest value is summed.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sum(bsa) AS rebuffers, sum(bsda) AS \"rebuffer ms\"\nFROM (\n  SELECT argMax(bsa, received_at) AS bsa, argMax(bsda, received_at) AS bsda\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n  GROUP BY namespace, player, sid\n)"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": []
+        },
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Now: latest value of each live session",
+      "description": "One sample per live session; std is the population standard deviation.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT m.1 AS metric, round(avg(m.2)) AS mean, round(stddevPop(m.2)) AS std, count() AS sessions\nFROM (\n  SELECT\n    argMax(bl, received_at) AS bl,\n    argMax(ltc, received_at) AS ltc,\n    argMax(mtp, received_at) AS mtp,\n    argMax(br, received_at) AS br\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n  GROUP BY namespace, player, sid\n  HAVING max(received_at) > now64(3) - INTERVAL 20 SECOND\n)\nARRAY JOIN [('bl, buffer (ms)', bl), ('ltc, latency (ms)', ltc), ('mtp, throughput (kbps)', mtp), ('br, bitrate (kbps)', br)] AS m\nWHERE m.2 IS NOT NULL\nGROUP BY metric\nORDER BY metric"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Last 60 s: every record",
+      "description": "Every record received in the last 60 s, by the collector's clock.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT m.1 AS metric, round(avg(m.2)) AS mean, round(stddevPop(m.2)) AS std, count() AS records\nFROM cmcd.records\nARRAY JOIN [('bl, buffer (ms)', bl), ('ltc, latency (ms)', ltc), ('mtp, throughput (kbps)', mtp), ('br, bitrate (kbps)', br)] AS m\nWHERE received_at > now64(3) - INTERVAL 60 SECOND AND m.2 IS NOT NULL\nGROUP BY metric\nORDER BY metric"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Buffer length (bl) per session",
+      "description": "One line per session, labeled with the first 5 characters of its sid.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(concat(leftUTF8(if(sid = '', player, sid), 5), '\u2026')) AS session, avg(bl) AS buffer\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND bl IS NOT NULL\nGROUP BY time, namespace, player, sid\nORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "displayName": "${__field.labels.session}"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Measured throughput (mtp) per session",
+      "description": "One line per session, labeled with the first 5 characters of its sid.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(concat(leftUTF8(if(sid = '', player, sid), 5), '\u2026')) AS session, avg(mtp) AS throughput\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND mtp IS NOT NULL\nGROUP BY time, namespace, player, sid\nORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Kbits",
+          "displayName": "${__field.labels.session}"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Records",
+      "description": "The latest 500 records; data holds every key a record carried.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT received_at, player, sid, event, sta, bl, br, mtp, ltc, msd, data\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\nORDER BY received_at DESC\nLIMIT 500"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  }
+}

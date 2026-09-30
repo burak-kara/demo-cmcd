@@ -1,0 +1,62 @@
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Local storage and dashboard for the CMCD collector. The collector itself runs on the
+# host (`cargo run -p cmcd-collector`), because players connect to it with the TLS
+# certificate the browser trusts. Ports are bound to localhost only.
+#
+#   docker compose -f deploy/compose.yaml up -d
+#
+# CMCD_CLICKHOUSE_PASSWORD sets the ClickHouse password (default `cmcd`); pass the same
+# value to the collector.
+
+name: demo-cmcd
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - 127.0.0.1:8123:8123
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ['CMD', 'clickhouse-client', '--password', '${CMCD_CLICKHOUSE_PASSWORD:-cmcd}', '-q', 'SELECT 1']
+      interval: 5s
+      retries: 20
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    environment:
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      # Local use only: viewers need no login; admin/admin can edit.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/cmcd.json
+      CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
+    ports:
+      - 127.0.0.1:3000:3000
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  clickhouse:
