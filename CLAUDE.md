@@ -33,32 +33,33 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
   (`apps/collector/README.md`); tool-defined files stay where the tool needs them
   (`.claude/skills/*/SKILL.md`, `.claude/agents/*.md`).
 - Prettier: the root config (`semi: false`, width 120) applies to `packages/*`; `apps/web`
-  has its own (`semi: true`, width 100, `arrowParens: avoid`). `npm run format` only checks;
-  fix with `npx prettier --write <files>`.
+  has its own (`semi: true`, width 100, `arrowParens: avoid`). `npm run format` checks every
+  file, the untracked scratch below included: check yours with `npx prettier --check <files>`
+  and fix them with `--write`.
 - Package tests: in-source (`import.meta.vitest`) for units, `test/*.test.ts` for suites with
-  fakes or a DOM (`// @vitest-environment happy-dom`).
+  fakes or a DOM (`// @vitest-environment happy-dom`). `apps/web` tests are `src/**/*.test.ts`
+  on happy-dom; hook tests use `renderHook` and the fakes in `src/test/`.
 - Log through moqtail's `logger`.
 - Rust uses 2-space indentation (`rustfmt.toml`); clippy runs with `-D warnings`.
 - Conventional commits (`type(scope): subject`), signed off (`git commit -s`), hooks on, never
   `--no-verify`.
 - Stage by explicit path. Never `git add -A`, `git add .`, `git commit -a`, `git stash` or
-  `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`),
-  which `npm run format` also lists; check formatting with `npx prettier --check <files>`.
+  `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`).
+  Before committing, check that `git diff --cached --name-only` lists only your paths.
 - Change what a valid CMCD record is in `dev/conformance/cmcd/records.json` first, then fix
   whichever receiver fails (`packages/cmcd`, `apps/collector`).
 
 ## Commands
 
-- `npm ci && npm run setup` builds the pinned moqtail TypeScript library; `npm run build`,
-  `npm test`.
+- `npm ci && npm run setup` builds the pinned moqtail TypeScript library; then `npm run build`,
+  `npm test`. `/ci-local` runs every CI check locally.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
 - The ClickHouse round-trip test is `#[ignore]`d: run it with the compose stack up
   (`apps/collector/README.md`, Development).
 - One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
-- End-to-end (hidden tabs, CMCD in ClickHouse): `dev/e2e/hidden-viewer.mjs`, with the relay,
-  collector, vite and a throwaway Chrome.
+- End-to-end (hidden tabs, CMCD in ClickHouse): `/e2e-hidden` runs `dev/e2e/hidden-viewer.mjs`
+  with the relay, collector, vite and a throwaway Chrome.
 - Stop test servers by the PID recorded at start (`$!`), never by port.
-- `/ci-local` runs the CI checks locally; `/e2e-hidden` runs the end-to-end check.
 
 ## Claude Code setup
 
@@ -66,12 +67,13 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - `.claude/hooks/after-edit.sh` runs prettier on each edited file and fails when a file that needs
   the license header lacks it.
 - `cmcd-spec-reviewer` (`.claude/agents/`) reviews CMCD changes against the standards: run it on
-  changes to `packages/cmcd`, `apps/collector` or `dev/conformance/`.
+  changes to `packages/cmcd`, `apps/collector`, `dev/conformance/` or the hooks in
+  `apps/web/src/hooks/`.
 
 ## Rules
 
 - Target long-term maintainability: no hacks, no workarounds, no shortcuts. If a task is hard, ask for help or a design review.
-- Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic React. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
+- Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic Preact. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
 - Write clean, readable, and maintainable code.
 - CMCD must report what the viewer sees: never alter or suppress reports to hide a pause or a
   stall.

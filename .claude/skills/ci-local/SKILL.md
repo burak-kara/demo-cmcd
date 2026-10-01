@@ -6,11 +6,9 @@ disable-model-invocation: true
 
 # CI, locally
 
-Runs the three CI jobs (`javascript`, `rust`, `license`) on the working tree. Run every step even
-if an earlier one fails, then report each step as pass or fail with the first error lines. Fix
-nothing unless the user asks.
-
-Run from the repository root. Stop on nothing; collect the results.
+Runs the three CI jobs (`javascript`, `rust`, `license`) on the working tree, from the repository
+root. Run every step even if an earlier one fails, then report each step as pass or fail with the
+first error lines. Fix nothing unless the user asks.
 
 1. **Format** (the `javascript` job runs `npm run format`, which also lists the untracked
    `.remember/` and `.superpowers/` scratch here). Check only the files this branch changed:

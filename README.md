@@ -6,20 +6,20 @@ It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-tra
 
 ```
 publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
- (apps/web)                                                            (apps/web)
+(apps/web)                                                            (apps/web)
                                                                         │ PUBLISH cmcd/<ns>/<player-id>
                                                                         ▼
-                                                     collector ──► ClickHouse ──► Grafana
-                                                  (apps/collector)        (deploy/)
+                                                                     collector ──► ClickHouse ──► Grafana
+                                                                  (apps/collector)        (deploy/)
 ```
 
-The publisher's catalog asks every viewer to publish a CMCD track, and its `connectionUri` (MSF-01 §5.2.36) names the collector. Each viewer keeps watching through the relay and opens a second MOQT connection to the collector for its reports. The relay knows nothing about CMCD.
+The publisher's catalog asks every viewer to publish a CMCD track and names the collector in its `connectionUri` (MSF-01 §5.2.36). Each viewer watches through the relay and opens a second MOQT connection to the collector for its reports; the relay knows nothing about CMCD.
 
 ## Layout
 
 | Path                   | Contents                                                                                                  |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `apps/web`             | UI and capture sources (camera, screen, Test Source): publisher, player and a Monitor tab                 |
+| `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                   |
 | `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](apps/collector/README.md)) |
 | `packages/msf`         | MSF catalog extensions and MSF URLs                                                                       |
 | `packages/media`       | browser MOQT media: CMAF muxers, player, live-edge buffer, publish pipeline                               |
@@ -27,6 +27,8 @@ The publisher's catalog asks every viewer to publish a CMCD track, and its `conn
 | `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                           |
 | `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))       |
 | `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                       |
+
+`apps/web` began as a copy of MOQtail's `apps/client-js`.
 
 ## Prerequisites
 
@@ -76,9 +78,9 @@ Then, in Chrome:
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
-The Test Source carries a silent audio track, so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A viewer that mutes can still be paused there, and reports that pause.
+The Test Source carries a silent audio track, so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A muted viewer can still be paused there, and reports the pause.
 
-[apps/collector/README.md](apps/collector/README.md) covers the collector, the dashboard, the stored records and troubleshooting.
+The [collector's README](apps/collector/README.md) covers the collector, the dashboard, the stored records and troubleshooting.
 
 ## Test
 
@@ -104,13 +106,13 @@ Once MOQtail publishes a draft-18 release, the submodule can give way to the npm
 
 ## Known limitations
 
-The demo uses MOQtail as it is on `main`. What the pinned library does not do yet is handled here, or listed:
+What the pinned MOQtail does not do yet is worked around here or listed below:
 
-- **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes. The player therefore waits, polling the publication's latest written location, until its last report is written (at most 6 s), and only then ends the track.
+- **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes, so the player polls the publication until its last report is written (at most 6 s) before ending the track.
 - **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
 - **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself.
-- **Collector:** the catalog's `token` is not checked, and `moqtail-rs` reads a whole object before the collector's 64 KiB limit applies. See the collector's [Limits](apps/collector/README.md#limits).
+- **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
 - **Track switch reconnects.** Changing tracks disposes the player and connects to the relay again (new MOQT session, catalog, MediaSource), instead of changing subscriptions on one session. The `s` state after a switch, and any switch time derived from the reports, include connection setup; do not present them as the cost of a MOQT subscription change.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.

@@ -16,7 +16,7 @@
 
 ## How players reach it
 
-The relay takes no part. The publisher's catalog lists a CMCD publish track whose `connectionUri` names the collector. MSF-01 §5.2.36 says that a player then "MUST establish a new MOQT connection to this URI for publishing the track data".
+The relay takes no part. The publisher's catalog lists a CMCD publish track whose `connectionUri` names the collector, and MSF-01 §5.2.36 says a player then "MUST establish a new MOQT connection to this URI for publishing the track data".
 
 ```
 publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
@@ -25,7 +25,7 @@ publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ─�
                                            collector ──► ClickHouse ──► Grafana
 ```
 
-Each player keeps watching through the relay. For its reports, it opens a second MOQT session, to the collector, and publishes its CMCD track there. The collector:
+Each player keeps watching through the relay and publishes its CMCD track on a second MOQT session, to the collector. The collector:
 
 - completes SETUP;
 - answers a PUBLISH under its namespace prefix with PUBLISH_OK (forward = 1);
@@ -38,9 +38,9 @@ Each object is an Event Timeline document. Its records are checked the way `pack
 
 - **Docker** with Compose, for ClickHouse and Grafana.
 - **A Rust toolchain**, to build and run the collector.
-- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector needs a trusted certificate, just as the relay does. It uses the same mkcert certificate as the relay, `cert/cert.pem` and `cert/key.pem`; the [README](../../README.md) shows how to create it. The certificate must cover the host players connect to (`localhost` for local runs).
+- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector uses the relay's mkcert certificate, `cert/cert.pem` and `cert/key.pem` (the [README](../../README.md#set-up) creates it). It must cover the host players connect to (`localhost` for local runs).
 
-Run every command below from the repository root. The default certificate paths are relative to it.
+Run every command below from the repository root: the default certificate paths are relative to it.
 
 ## Start it
 
@@ -64,7 +64,7 @@ Run every command below from the repository root. The default certificate paths 
    INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123
    ```
 
-   It exits at once if it cannot reach ClickHouse or load the certificate. The error names which one.
+   It exits at once, naming the cause, if it cannot reach ClickHouse or load the certificate.
 
 ## Use it
 
@@ -172,7 +172,7 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 
 ## Storage
 
-`apps/collector/schema.sql` creates `cmcd.records`, one row per record.
+[`schema.sql`](schema.sql) creates `cmcd.records`, one row per record.
 
 | Column                            | Contents                                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -182,7 +182,7 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 | `sid`                             | the session id, also a column of its own because the table is sorted by it                                     |
 | `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                               |
 
-`data.ltc` and `data.pt` compare the player's clock with the publisher's; they are only as accurate as those two clocks agree (see Known limitations in [README.md](../../README.md#known-limitations)).
+`data.ltc` and `data.pt` compare the player's clock with the publisher's, so they are only as accurate as the two clocks agree (see [Known limitations](../../README.md#known-limitations)).
 
 ### Every CMCD key is a typed column of `data`
 
@@ -271,15 +271,15 @@ Not done yet:
 
 ## Development
 
-| Path (under `apps/collector/` unless absolute) | Contents                                                         |
-| ---------------------------------------------- | ---------------------------------------------------------------- |
-| `src/main.rs`                                  | startup, the accept loop, WebTransport or raw QUIC by ALPN       |
-| `src/config.rs`                                | command-line options and the QUIC endpoint                       |
-| `src/session.rs`                               | one player connection: SETUP, PUBLISH admission, reading objects |
-| `src/record.rs`                                | record validation and the row each record becomes                |
-| `src/sink.rs`                                  | the queue and the batched ClickHouse writer                      |
-| `schema.sql`                                   | the `cmcd.records` table                                         |
-| `/deploy/`                                     | the ClickHouse and Grafana stack, with the dashboard             |
+| Path (`/` is the repository root) | Contents                                                         |
+| --------------------------------- | ---------------------------------------------------------------- |
+| `src/main.rs`                     | startup, the accept loop, WebTransport or raw QUIC by ALPN       |
+| `src/config.rs`                   | command-line options and the QUIC endpoint                       |
+| `src/session.rs`                  | one player connection: SETUP, PUBLISH admission, reading objects |
+| `src/record.rs`                   | record validation and the row each record becomes                |
+| `src/sink.rs`                     | the queue and the batched ClickHouse writer                      |
+| `schema.sql`                      | the `cmcd.records` table                                         |
+| `/deploy/`                        | the ClickHouse and Grafana stack, with the dashboard             |
 
 Run the tests:
 
