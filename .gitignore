@@ -420,7 +420,7 @@ node_modules/
 dist/
 target/
 
-# Local TLS certificates (see docs/README.md)
+# Local TLS certificates (see README.md)
 cert/*.pem
 
 # Editors and OS
@@ -430,3 +430,6 @@ cert/*.pem
 
 # Logs
 *.log
+
+# Claude Code: personal settings (shared ones are in .claude/settings.json)
+.claude/settings.local.json

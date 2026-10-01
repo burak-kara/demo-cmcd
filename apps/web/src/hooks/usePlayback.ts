@@ -188,7 +188,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
     }
   }, [videoRef, disposePlayer, initializePlaybackSession, metrics, beginCmcd, startCmcd, stopCmcd]);
 
-  // A switch disposes the player and reconnects (docs/README.md, Known limitations): Player has
+  // A switch disposes the player and reconnects (README.md, Known limitations): Player has
   // no in-session track change.
   const startPlayback = useCallback(
     async (videoTrack: string | null, audioTrack: string | null) => {

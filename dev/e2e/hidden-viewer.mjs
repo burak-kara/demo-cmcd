@@ -15,12 +15,12 @@
  */
 // E2E: Test Source publisher + viewer in a throwaway Chrome; hide both, check the viewer keeps playing.
 //
-// Needs the stack from docs/README.md "Run it" (relay, collector, compose, vite dev server) and a
+// Needs the stack from README.md "Run it" (relay, collector, compose, vite dev server) and a
 // throwaway Chrome:
 //   chrome --user-data-dir=<tmp> --remote-debugging-port=9333 --webtransport-developer-mode --no-first-run
 // then: node dev/e2e/hidden-viewer.mjs   (HIDDEN_MS sets the hidden time, default 60000)
 
-// Endpoints; the defaults match docs/README.md "Run it".
+// Endpoints; the defaults match README.md "Run it".
 const port = Number(process.env.CDP_PORT ?? 9333)
 const app = process.env.APP_URL ?? 'http://localhost:5173/'
 const relay = process.env.RELAY_URL ?? 'moqt://localhost:4433'

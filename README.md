@@ -17,14 +17,16 @@ The publisher's catalog asks every viewer to publish a CMCD track, and its `conn
 
 ## Layout
 
-| Path                   | Contents                                                                                            |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| `apps/web`             | browser publisher (camera, screen, Test Source) and player, with CMCD reporting and a Monitor tab   |
-| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([collector.md](collector.md)) |
-| `packages/cmcd`        | CMCD encoder, reporter and catalog helpers used by `apps/web`                                       |
-| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                     |
-| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](conformance.md))      |
-| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                 |
+| Path                   | Contents                                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `apps/web`             | UI and capture sources (camera, screen, Test Source): publisher, player and a Monitor tab                |
+| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([collector.md](docs/collector.md)) |
+| `packages/msf`         | MSF catalog extensions and MSF URLs                                                                      |
+| `packages/media`       | browser MOQT media: CMAF muxers, player, live-edge buffer, publish pipeline                              |
+| `packages/cmcd`        | CMCD encoder, reporter, reporting session and player metrics                                             |
+| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                          |
+| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))      |
+| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                      |
 
 ## Prerequisites
 
@@ -39,7 +41,7 @@ git clone --recursive https://github.com/burak-kara/demo-cmcd.git
 cd demo-cmcd
 npm ci
 npm run setup    # builds the pinned moqtail TypeScript library
-npm run build    # packages/cmcd, then apps/web
+npm run build    # packages/msf, cmcd and media, then apps/web
 
 # One certificate for the relay and the collector
 mkcert -install
@@ -76,12 +78,12 @@ Then, in Chrome:
 
 The Test Source carries a silent audio track, so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A viewer that mutes can still be paused there, and reports that pause.
 
-[collector.md](collector.md) covers the collector, the dashboard, the stored records and troubleshooting.
+[collector.md](docs/collector.md) covers the collector, the dashboard, the stored records and troubleshooting.
 
 ## Test
 
 ```bash
-npm test                                                   # packages/cmcd and apps/web
+npm test                                                   # the packages and apps/web
 cargo test                                                 # the collector
 cargo clippy --all-targets --all-features -- -D warnings
 npm run format && cargo fmt --check
@@ -107,12 +109,12 @@ The demo uses MOQtail as it is on `main`. What the pinned library does not do ye
 - **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes. The player therefore waits, polling the publication's latest written location, until its last report is written (at most 6 s), and only then ends the track.
 - **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
-- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/cmcd` reads and writes them itself.
-- **Collector:** the catalog's `token` is not checked, and `moqtail-rs` reads a whole object before the collector's 64 KiB limit applies. See [collector.md](collector.md#limits).
-- **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` ([collector.md](collector.md#storage)).
+- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself.
+- **Collector:** the catalog's `token` is not checked, and `moqtail-rs` reads a whole object before the collector's 64 KiB limit applies. See [collector.md](docs/collector.md#limits).
+- **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` ([collector.md](docs/collector.md#storage)).
 - **Track switch reconnects.** Changing tracks disposes the player and connects to the relay again (new MOQT session, catalog, MediaSource), instead of changing subscriptions on one session. The `s` state after a switch, and any switch time derived from the reports, include connection setup; do not present them as the cost of a MOQT subscription change.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.
 
 ## License
 
-Apache-2.0, see [LICENSE](../LICENSE).
+Apache-2.0, see [LICENSE](LICENSE).

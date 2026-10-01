@@ -6,22 +6,43 @@ Instructions for AI agents in this repository. `AGENTS.md`, if added, only point
 
 The MOQtail CMCD demo: a browser publisher and player (`apps/web`) that report CMCD v2 over
 MOQT, a collector (`apps/collector`, Rust) that stores the reports in ClickHouse, and a Grafana
-dashboard (`deploy/`). User documentation is `docs/README.md`.
+dashboard (`deploy/`). User documentation is `README.md`.
+
+Packages layer as follows: `packages/cmcd` (CMCD encoding, reporting session, player metrics)
+and `packages/media` (CMAF muxers, player, live-edge buffer, publish pipeline) both build on
+`packages/msf` (catalog extensions, MSF URLs); `apps/web` (UI, hooks, capture sources) uses all
+three. `media` must not depend on `cmcd`.
 
 MOQtail is a git submodule at `vendor/moqtail`, pinned to a `moqtail/moqtail` main commit
 (draft-ietf-moq-transport-18). Never edit files under `vendor/`: what the pinned library lacks is
-handled in this repo, and listed under "Known limitations" in `docs/README.md`.
+handled in this repo, and listed under "Known limitations" in `README.md`.
+
+The standards (CTA-5004-B, MSF, the CMCD event timeline draft) and the other
+local docs are not in git: `CLAUDE.local.md` lists them. Read it at session start.
 
 ## Conventions
 
-- Every new `.ts`, `.tsx`, `.rs`, `.sql` and `.yaml` file starts with the Apache-2.0 header
-  (`Copyright 2026 The MOQtail Authors`); copy it from a neighbouring file.
-- Markdown lives in `docs/` (plus this file).
-- Prettier: the root config (`semi: false`, width 120) applies to `packages/cmcd`; `apps/web`
+- Every `.ts`, `.tsx`, `.rs`, `.sql`, `.mjs`, `.yaml` and `.yml` file starts with the Apache-2.0
+  header (`Copyright 2026 The MOQtail Authors`); copy it from a neighbouring file, and keep it
+  when rewriting a file. CI's `license` job (`.github/workflows/ci.yml`) fails otherwise.
+- Packages compile under `@tsconfig/strictest` (`tsc --noEmit` in each package's `build`).
+- Public documents live in `docs/`. The local docs are ignored only through the "Local docs"
+  block of `.git/info/exclude`: never list them in `.gitignore`, never name them in a tracked
+  file or a commit message, and check `git status --untracked-files=all docs/` before staging.
+  `README.md` and this file stay at the root; tool-defined files stay where the tool needs them
+  (`.claude/skills/*/SKILL.md`, `.claude/agents/*.md`).
+- Prettier: the root config (`semi: false`, width 120) applies to `packages/*`; `apps/web`
   has its own (`semi: true`, width 100, `arrowParens: avoid`). `npm run format` only checks;
   fix with `npx prettier --write <files>`.
+- Package tests: in-source (`import.meta.vitest`) for units, `test/*.test.ts` for suites with
+  fakes or a DOM (`// @vitest-environment happy-dom`).
+- Log through moqtail's `logger`.
 - Rust uses 2-space indentation (`rustfmt.toml`); clippy runs with `-D warnings`.
-- Conventional commits (`type(scope): subject`), signed off (`git commit -s`).
+- Conventional commits (`type(scope): subject`), signed off (`git commit -s`), hooks on, never
+  `--no-verify`.
+- Stage by explicit path. Never `git add -A`, `git add .`, `git commit -a`, `git stash` or
+  `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`),
+  which `npm run format` also lists; check formatting with `npx prettier --check <files>`.
 - Change what a valid CMCD record is in `dev/conformance/cmcd/records.json` first, then fix
   whichever receiver fails (`packages/cmcd`, `apps/collector`).
 
@@ -32,9 +53,24 @@ handled in this repo, and listed under "Known limitations" in `docs/README.md`.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
 - The ClickHouse round-trip test is `#[ignore]`d: run it with the compose stack up
   (`docs/collector.md`, Development).
+- One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
+- End-to-end (hidden tabs, CMCD in ClickHouse): `dev/e2e/hidden-viewer.mjs`, with the relay,
+  collector, vite and a throwaway Chrome.
+- Stop test servers by the PID recorded at start (`$!`), never by port.
+- `/ci-local` runs the CI checks locally; `/e2e-hidden` runs the end-to-end check.
+
+## Claude Code setup
+
+- `.claude/hooks/guard.sh` blocks edits under `vendor/` and the forbidden git commands above.
+- `.claude/hooks/after-edit.sh` runs prettier on each edited file and fails when a file that needs
+  the license header lacks it.
+- `cmcd-spec-reviewer` (`.claude/agents/`) reviews CMCD changes against the standards: run it on
+  changes to `packages/cmcd`, `apps/collector` or `dev/conformance/`.
 
 ## Rules
 
 - Target long-term maintainability: no hacks, no workarounds, no shortcuts. If a task is hard, ask for help or a design review.
 - Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic React. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
 - Write clean, readable, and maintainable code.
+- CMCD must report what the viewer sees: never alter or suppress reports to hide a pause or a
+  stall.

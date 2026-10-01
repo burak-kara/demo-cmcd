@@ -14,6 +14,9 @@ accept and drop exactly the same values: `packages/cmcd` (`src/`) and the collec
 | `versions`  | whether a record with this `data` is processed at all (only `v` = 2 is)     |
 | `payloads`  | whole documents: which records are kept (index rules) and with which keys   |
 
+Integers follow the SFV range (RFC 8941 §3.3.1): at most 15 digits, so `-999999999999999` to
+`999999999999999`; a number or digit string outside it is dropped by both receivers.
+
 Change a rule here first, citing the spec, then fix whichever receiver fails.
 
 Known divergence: a number outside the double range (e.g. `1e400`) makes the collector reject

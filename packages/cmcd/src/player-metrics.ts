@@ -206,7 +206,7 @@ export class CmcdPlayerMetrics {
     }
     const mtpKbps = Math.round((this.#throughput.throughput * 8) / 1000)
     const playhead = this.#playheadWallClock()
-    // Latency compares the publisher's clock with this one (docs/README.md, Known limitations).
+    // Latency compares the publisher's clock with this one (README.md, Known limitations).
     // A negative value means they disagree: the latency is unknown, so it is omitted (CTA-5004-B §3).
     const latency = playhead === undefined ? undefined : Date.now() - playhead
 
