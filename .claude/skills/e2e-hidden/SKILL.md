@@ -8,7 +8,16 @@ disable-model-invocation: true
 
 Proves a hidden publisher and viewer keep playing, and that the viewer's CMCD reaches ClickHouse.
 
-Optional argument: the hidden time in ms (`HIDDEN_MS`, default 60000).
+Optional arguments (environment of step 4):
+
+- `HIDDEN_MS`: the hidden time in ms, default 60000.
+- `SOURCE`: `test` (default) publishes the Test Source; `screen` publishes Screen Share of a tab
+  with moving content (title `moqtail-e2e-capture`), opened in its own window so that hiding the
+  viewer does not hide it. Chrome picks that tab without a picker (flag in step 2); desktop
+  capture would need the macOS screen-recording permission.
+- `CAPTURE=static` (with `SOURCE=screen`): the shared tab never changes, so Chrome delivers
+  almost no frames; the publisher must still send a frame per tick and a keyframe every 2 s.
+- `FULLSCREEN=1`: once shown again, the viewer enters and leaves fullscreen (CMCD `pe`, `pc`).
 
 ## Rules
 
@@ -32,18 +41,28 @@ Optional argument: the hidden time in ms (`HIDDEN_MS`, default 60000).
    - collector: `CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector`
    - vite: `npm --workspace web run dev`
    - Chrome:
-     `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=<tmp>/chrome --remote-debugging-port=9333 --webtransport-developer-mode --no-first-run`
+     `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=<tmp>/chrome --remote-debugging-port=9333 --webtransport-developer-mode --no-first-run --auto-select-tab-capture-source-by-title=moqtail-e2e-capture`
      (without `--webtransport-developer-mode` every WebTransport session fails with "Opening
-     handshake failed").
+     handshake failed"; `--auto-select-tab-capture-source-by-title` makes `getDisplayMedia` share
+     the harness's capture tab, and only matters for `SOURCE=screen`).
 3. Wait until each is ready: the relay and collector logs show they listen, vite answers on
    `http://localhost:5173/`, `http://127.0.0.1:9333/json/version` answers, ClickHouse is healthy.
-4. Run `HIDDEN_MS=<ms> RELAY_URL=moqt://127.0.0.1:4433 node dev/e2e/hidden-viewer.mjs` and keep
-   its output.
+4. Run `HIDDEN_MS=<ms> SOURCE=<test|screen> RELAY_URL=moqt://127.0.0.1:4433 node dev/e2e/hidden-viewer.mjs`
+   (add `FULLSCREEN=1` to check `pe`/`pc`) and keep its output.
 5. Check, from the output:
+   - `publish defaults`: the `vite dev` defaults of the Publish tab (`apps/web/.env.development`);
+   - `preview labels` includes the source's video track (`test-video`, or `screen`); `viewer
+     tracks` plays `test-video` with `test-audio` (`SOURCE=test`) or `screen` with `screen-audio`;
+   - `SOURCE=screen` only: `windows` puts the capture tab in another window than the viewer and
+     the blank tab;
+   - `CAPTURE=static` only: `viewer visible` has `videoBytes` > 0, and the relay log shows a new
+     `screen` group about every 2 s (`new group` lines of its track);
    - `viewer hidden`: `paused` is false and `advanced` is close to `wall` (playback kept up while
-     hidden);
-   - `viewer shown again`: no `pause` in the log; a `waiting` is a rebuffer and must appear in
-     CMCD.
+     hidden; `advanced` also covers the ~2.5 s the blank tab takes to open);
+   - `viewer shown again`: no `pause` in the log; a `waiting` outside a seek (`seeking` …
+     `seeked`) is a rebuffer and must appear in CMCD (a seek's `waiting` is not reported:
+     `packages/cmcd/src/player-metrics.ts`);
+   - `FULLSCREEN=1` only: `fullscreen enter` and `fullscreen exit` are `ok`.
 6. Check ClickHouse for `VIEWER_SID`:
 
    ```bash
@@ -52,7 +71,8 @@ Optional argument: the hidden time in ms (`HIDDEN_MS`, default 60000).
      WHERE sid = '<VIEWER_SID>' GROUP BY sta, event ORDER BY sta, event"
    ```
 
-   Expect `p` reports during the hidden time, no `a` (paused) while hidden, and a final `q`.
+   Expect `p` reports during the hidden time, no `a` (paused) while hidden, and a final `q`;
+   with `FULLSCREEN=1`, a `pe` event then a `pc` event.
    Every stall the log shows must appear as `r` (CMCD reports what the viewer sees).
 7. Stop Chrome, vite, the collector and the relay by their recorded PIDs; confirm each exited.
 

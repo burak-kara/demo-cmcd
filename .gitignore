@@ -431,5 +431,8 @@ cert/*.pem
 # Logs
 *.log
 
-# Claude Code: personal settings
+# Claude Code
 .claude/**.local.**
+.playwright*/
+.superpowers/
+.remember/
