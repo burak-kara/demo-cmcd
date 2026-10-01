@@ -15,10 +15,11 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { h, render } from 'preact';
+import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import type { PublisherConfig } from '@/publish/publisher';
-import { usePublisher, type Publishing } from './usePublisher';
+import { renderHook } from '@/test/render-hook';
+import { usePublisher } from './usePublisher';
 
 /** Every Publisher the hook creates; `start` fails like a rejected PUBLISH_NAMESPACE. */
 const created = vi.hoisted(() => [] as { config: PublisherConfig; started: number }[]);
@@ -41,16 +42,6 @@ vi.mock('@/publish/publisher', () => ({
   },
 }));
 
-function renderHook(): { current: () => Publishing } {
-  let latest: Publishing | undefined;
-  const Probe = () => {
-    latest = usePublisher('publish');
-    return null;
-  };
-  render(h(Probe, null), document.body);
-  return { current: () => latest! };
-}
-
 describe('usePublisher', () => {
   afterEach(() => {
     render(null, document.body);
@@ -58,7 +49,7 @@ describe('usePublisher', () => {
   });
 
   it('starts a new publisher on Go Live after a failed start', async () => {
-    const hook = renderHook();
+    const hook = renderHook(() => usePublisher('publish'));
     await act(() => hook.current().onPublish());
     expect(hook.current().publishStatus).toBe('error');
     expect(hook.current().error).toBe('PUBLISH_NAMESPACE rejected');
