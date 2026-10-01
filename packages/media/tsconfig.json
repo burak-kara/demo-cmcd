@@ -1,0 +1,13 @@
+{
+  "extends": ["@tsconfig/strictest/tsconfig"],
+  "compilerOptions": {
+    "rootDir": ".",
+    "moduleResolution": "bundler",
+    "target": "es2022",
+    "module": "esnext",
+    "lib": ["es2024", "dom"],
+    "skipLibCheck": true,
+    "types": ["node", "vitest/importMeta"]
+  },
+  "include": ["src", "test"]
+}

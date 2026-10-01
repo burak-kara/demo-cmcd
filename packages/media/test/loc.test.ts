@@ -14,27 +14,27 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
-import { LOCProperties } from 'moqtail';
-import { locWallClockMs, wallClockUs } from './loc';
+import { describe, expect, it } from 'vitest'
+import { LOCProperties } from 'moqtail'
+import { locWallClockMs, wallClockUs } from '../src/loc'
 
 describe('LOC wall clock (draft-ietf-moq-loc-04)', () => {
   it('writes the Timestamp in microseconds', () => {
-    expect(wallClockUs(1_756_885_678_361)).toBe(1_756_885_678_361_000n);
-  });
+    expect(wallClockUs(1_756_885_678_361)).toBe(1_756_885_678_361_000n)
+  })
 
   it('reads a Timestamp without Timescale as wall-clock microseconds', () => {
-    const properties = new LOCProperties().addTimestamp(wallClockUs(1_756_885_678_361)).build();
-    expect(locWallClockMs(properties)).toBe(1_756_885_678_361);
-  });
+    const properties = new LOCProperties().addTimestamp(wallClockUs(1_756_885_678_361)).build()
+    expect(locWallClockMs(properties)).toBe(1_756_885_678_361)
+  })
 
   it('ignores a Timestamp that a Timescale turns into media time', () => {
-    const properties = new LOCProperties().addTimestamp(90_000n).addTimescale(90_000n).build();
-    expect(locWallClockMs(properties)).toBeUndefined();
-  });
+    const properties = new LOCProperties().addTimestamp(90_000n).addTimescale(90_000n).build()
+    expect(locWallClockMs(properties)).toBeUndefined()
+  })
 
   it('returns undefined without a Timestamp', () => {
-    expect(locWallClockMs(null)).toBeUndefined();
-    expect(locWallClockMs(new LOCProperties().addVideoFrameMarking(1).build())).toBeUndefined();
-  });
-});
+    expect(locWallClockMs(null)).toBeUndefined()
+    expect(locWallClockMs(new LOCProperties().addVideoFrameMarking(1).build())).toBeUndefined()
+  })
+})

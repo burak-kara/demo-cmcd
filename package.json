@@ -9,8 +9,8 @@
   ],
   "scripts": {
     "setup": "npm --workspace moqtail run transpile",
-    "build": "npm --workspace @demo-cmcd/msf run build && npm --workspace @demo-cmcd/cmcd run build && npm --workspace web run build",
-    "test": "npm --workspace @demo-cmcd/msf run test -- run && npm --workspace @demo-cmcd/cmcd run test -- run && npm --workspace web run test -- run",
+    "build": "npm --workspace @demo-cmcd/msf run build && npm --workspace @demo-cmcd/cmcd run build && npm --workspace @demo-cmcd/media run build && npm --workspace web run build",
+    "test": "npm --workspace @demo-cmcd/msf run test -- run && npm --workspace @demo-cmcd/cmcd run test -- run && npm --workspace @demo-cmcd/media run test -- run && npm --workspace web run test -- run",
     "format": "prettier --check ."
   },
   "devDependencies": {

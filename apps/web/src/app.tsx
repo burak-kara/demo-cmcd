@@ -16,7 +16,6 @@
 
 import { useState, useRef, useCallback, useEffect } from 'preact/hooks';
 import { uniqueNamesGenerator, colors, animals } from 'unique-names-generator';
-import { Player } from '@/lib/player';
 import { Publisher } from '@/lib/publisher';
 import {
   CMCD_EVENT_TYPE,
@@ -32,7 +31,7 @@ import {
   type CMSFPublishTrack,
 } from '@demo-cmcd/msf';
 import { Tuple, type CMSFCatalog, type CMSFTrack } from 'moqtail';
-import MSEBuffer, { DEFAULT_LIVE_EDGE_DELAY } from '@/lib/buffer';
+import { DEFAULT_LIVE_EDGE_DELAY, MSEBuffer, Player } from '@demo-cmcd/media';
 import type { Track, Status, SourceState, SourceKind, PublishStatus } from '@/types';
 import { Header } from '@/components/Header';
 import { Sidebar } from '@/components/Sidebar';
@@ -253,6 +252,11 @@ export function App() {
       receiveCatalogViaSubscribe: true,
       onBytesReceived: bytes => metricsRef.current?.onBytesReceived(bytes),
       onMediaAppended: info => metricsRef.current?.onMediaAppended(info),
+      onStreamError: (track, err) => {
+        metricsRef.current?.error('MEDIA_APPEND_FAILED', true);
+        setError(`${track}: ${err instanceof Error ? err.message : String(err)}`);
+        setStatus('error');
+      },
     });
     playerRef.current = player;
     metricsRef.current?.attach(player);

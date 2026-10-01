@@ -24,12 +24,11 @@ import {
   ObjectForwardingPreference,
   Tuple,
 } from 'moqtail';
-import { CMAFAudioMuxer, CMAFMuxer, opusPreSkip } from './cmaf-muxer';
+import { CMAFAudioMuxer, CMAFMuxer, opusPreSkip, wallClockUs } from '@demo-cmcd/media';
 import type { PublisherCatalog } from '@demo-cmcd/msf';
 import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
 import FrameClockWorker from './frame-clock.worker?worker';
 import { logger } from './logger';
-import { wallClockUs } from './loc';
 import type { SourceState, PublishStatus } from '../types';
 
 // H.264 High Profile Level 4.0 — resolution and bitrate set at runtime from track settings
@@ -189,12 +188,12 @@ export class Publisher {
           width: cfg.width,
           height: cfg.height,
           bitrate: cfg.bitrate,
-          timescale: 90000,
+          timescale: CMAFMuxer.TIMESCALE,
         });
 
         const channel = await this.setupTrack(namespace, kind);
-        const muxer = this.createVideoMuxer(kind);
-        const encoder = this.createVideoEncoder(kind, cfg, muxer);
+        const muxer = this.createVideoMuxer(kind, cfg);
+        const encoder = this.createVideoEncoder(kind, muxer);
         encoder.configure(cfg);
 
         this.videoTracks.set(kind, { channel, encoder, muxer, config: cfg, initData: null });
@@ -323,8 +322,12 @@ export class Publisher {
     return { ftn, controller, groupId: 0n, objectId: 0n };
   }
 
-  private createVideoMuxer(kind: string): CMAFMuxer {
-    const muxer = new CMAFMuxer();
+  private createVideoMuxer(kind: string, cfg: VideoEncoderConfig): CMAFMuxer {
+    const muxer = new CMAFMuxer({
+      width: cfg.width,
+      height: cfg.height,
+      frameDurationUs: Math.round(1_000_000 / cfg.framerate!),
+    });
     muxer.onInit = (moov: Uint8Array) => {
       const state = this.videoTracks.get(kind);
       if (state) {
@@ -339,20 +342,9 @@ export class Publisher {
     return muxer;
   }
 
-  private createVideoEncoder(
-    kind: string,
-    cfg: VideoEncoderConfig,
-    muxer: CMAFMuxer,
-  ): VideoEncoder {
+  private createVideoEncoder(kind: string, muxer: CMAFMuxer): VideoEncoder {
     return new VideoEncoder({
       output: (chunk, meta) => {
-        if (chunk.type === 'key' && !muxer['initialized']) {
-          muxer.initVideo(
-            cfg.width!,
-            cfg.height!,
-            (meta?.decoderConfig?.description as ArrayBuffer) ?? new ArrayBuffer(0),
-          );
-        }
         muxer.addVideoChunk(chunk, meta ?? undefined);
       },
       error: e => {

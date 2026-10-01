@@ -14,11 +14,11 @@
  * limitations under the License.
  */
 
-import { LOCProperty, type MoqtObject } from 'moqtail';
+import { LOCProperty, type MoqtObject } from 'moqtail'
 
 /** Wall-clock time as a LOC Timestamp: µs since the Unix epoch, no Timescale (draft-ietf-moq-loc-04). */
 export function wallClockUs(nowMs: number = Date.now()): bigint {
-  return BigInt(Math.round(nowMs * 1000));
+  return BigInt(Math.round(nowMs * 1000))
 }
 
 /**
@@ -27,12 +27,12 @@ export function wallClockUs(nowMs: number = Date.now()): bigint {
  * wall clock (draft-ietf-moq-loc-04).
  */
 export function locWallClockMs(properties: MoqtObject['properties']): number | undefined {
-  let timestampUs: bigint | undefined;
+  let timestampUs: bigint | undefined
   for (const pair of properties ?? []) {
-    const property = LOCProperty.fromKeyValuePair(pair);
-    if (property === undefined) continue;
-    if (LOCProperty.isTimescale(property)) return undefined;
-    if (LOCProperty.isTimestamp(property)) timestampUs ??= property.timestamp;
+    const property = LOCProperty.fromKeyValuePair(pair)
+    if (property === undefined) continue
+    if (LOCProperty.isTimescale(property)) return undefined
+    if (LOCProperty.isTimestamp(property)) timestampUs ??= property.timestamp
   }
-  return timestampUs === undefined ? undefined : Number(timestampUs) / 1000;
+  return timestampUs === undefined ? undefined : Number(timestampUs) / 1000
 }

@@ -30,5 +30,7 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: ['src/**/*.test.ts'],
+    // The app's units live in the packages; the app may have no tests of its own.
+    passWithNoTests: true,
   },
 });

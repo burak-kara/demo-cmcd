@@ -14,5 +14,4 @@
  * limitations under the License.
  */
 
-export * from './player';
 export { Logger } from './logger';
