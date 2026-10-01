@@ -74,13 +74,23 @@ npm --workspace web run dev
 Then, in Chrome:
 
 1. Open the dev server URL and switch to the **Publish** tab.
-2. Enable **Test Source**, keep **Request CMCD from viewers** on, and click **Go Live**. `npm run dev` starts with the relay at `moqt://127.0.0.1:4433` and the **CMCD collector** at `moqt://localhost:4443` (`apps/web/.env.development`); override them in the untracked `apps/web/.env.development.local`. Production builds default to `moqt://relay.moqtail.dev` and `moqt://cmcd-collector.moqtail.dev`.
+2. Enable **Test Source**, keep **Request CMCD from viewers** on, and click **Go Live**.
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
-The Test Source publishes `test-video` and a silent audio track, `test-audio` (screen share publishes `screen` and `screen-audio`), so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A muted viewer can still be paused there, and reports the pause.
+The dev server pre-fills the relay (`moqt://127.0.0.1:4433`) and the **CMCD collector** (`moqt://localhost:4443`) from `apps/web/.env.development`; override them in the untracked `apps/web/.env.development.local`. Production builds default to `moqt://relay.moqtail.dev` and `moqt://cmcd-collector.moqtail.dev`.
 
-Screen share encodes at a steady 30 fps with a keyframe every 2 s, even when the screen does not change (Chrome then delivers no new frames), so a viewer can join a still screen.
+### Sources
+
+| Source       | Tracks                     | Video                                                          |
+| ------------ | -------------------------- | -------------------------------------------------------------- |
+| Camera       | `camera`                   | the camera's size and frame rate, keyframe every 2 s           |
+| Screen share | `screen`, `screen-audio`   | up to 1280×720 at the capture's frame rate, keyframe every 2 s |
+| Test Source  | `test-video`, `test-audio` | 1280×720 at 10 fps, keyframe every second                      |
+
+- The `-audio` tracks are silent. They keep a viewer in a background tab playing: Chrome pauses video-only media in hidden tabs. A muted viewer can still be paused there, and reports the pause.
+- Screen share encodes the latest captured frame on a steady clock, because Chrome delivers frames only when the screen changes: a viewer can join a still screen.
+- **Embed timestamp** stamps the wall-clock time on the camera or screen video; the Test Source always shows it.
 
 The [collector's README](apps/collector/README.md) covers the collector, the dashboard, the stored records and troubleshooting.
 
@@ -92,6 +102,8 @@ cargo test                                                 # the collector
 cargo clippy --all-targets --all-features -- -D warnings
 npm run format && cargo fmt --check
 ```
+
+`dev/e2e/hidden-viewer.mjs` runs a publisher and a viewer in hidden Chrome tabs against the local stack; its header lists the setup.
 
 ## The moqtail pin
 
@@ -117,6 +129,8 @@ What the pinned MOQtail does not do yet is worked around here or listed below:
 - **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
 - **Track switch reconnects.** Changing tracks disposes the player and connects to the relay again (new MOQT session, catalog, MediaSource), instead of changing subscriptions on one session. The `s` state after a switch, and any switch time derived from the reports, include connection setup; do not present them as the cost of a MOQT subscription change.
+- **Audio pairing.** The viewer plays the first audio track of the catalog, whatever video it plays: with several sources, a camera viewer gets `screen-audio` or `test-audio`.
+- **Stop sharing.** When the browser ends a screen share, `screen` and `screen-audio` stop, but the publisher stays live and its catalog still lists them.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.
 
 ## License
