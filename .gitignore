@@ -431,5 +431,5 @@ cert/*.pem
 # Logs
 *.log
 
-# Claude Code: personal settings (shared ones are in .claude/settings.json)
-.claude/settings.local.json
+# Claude Code: personal settings
+.claude/**.local.**
