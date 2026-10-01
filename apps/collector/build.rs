@@ -15,14 +15,23 @@
 use std::process::Command;
 
 fn main() {
-  let commit = Command::new("git")
-    .args(["rev-parse", "--short", "HEAD"])
-    .output()
-    .ok()
-    .and_then(|output| String::from_utf8(output.stdout).ok())
-    .map(|s| s.trim().to_string())
-    .unwrap_or_else(|| "unknown".to_string());
-
+  // HEAD's reflog changes on every commit, checkout and reset.
+  if let Some(reflog) = git(&["rev-parse", "--git-path", "logs/HEAD"]) {
+    println!("cargo:rerun-if-changed={reflog}");
+  }
+  println!("cargo:rerun-if-changed=build.rs");
+  let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
   let version = env!("CARGO_PKG_VERSION");
   println!("cargo:rustc-env=CMCD_COLLECTOR_VERSION=cmcd-collector/{version}+{commit}");
+}
+
+/// Output of a successful git command, trimmed.
+fn git(args: &[&str]) -> Option<String> {
+  let output = Command::new("git").args(args).output().ok()?;
+  if !output.status.success() {
+    return None;
+  }
+  String::from_utf8(output.stdout)
+    .ok()
+    .map(|s| s.trim().to_string())
 }
