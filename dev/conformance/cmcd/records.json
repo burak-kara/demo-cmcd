@@ -88,6 +88,16 @@
     },
     {
       "key": "e",
+      "value": "pe",
+      "valid": true
+    },
+    {
+      "key": "e",
+      "value": "pc",
+      "valid": true
+    },
+    {
+      "key": "e",
       "value": "rr",
       "valid": false,
       "note": "HTTP-only event, excluded by draft §4.3"

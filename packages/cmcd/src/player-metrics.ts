@@ -107,6 +107,7 @@ export class CmcdPlayerMetrics {
   #selection: TrackSelection = {}
   #droppedBase = 0
   #muted: boolean
+  #expanded = false
 
   constructor(video: HTMLVideoElement, options: CmcdPlayerMetricsOptions) {
     this.#video = video
@@ -120,6 +121,7 @@ export class CmcdPlayerMetrics {
     video.addEventListener('error', this.#onMediaError)
     video.addEventListener('volumechange', this.#onVolumeChange)
     document.addEventListener('visibilitychange', this.#onVisibilityChange)
+    document.addEventListener('fullscreenchange', this.#onFullscreenChange)
   }
 
   get state(): CmcdPlayState {
@@ -248,6 +250,8 @@ export class CmcdPlayerMetrics {
     video.removeEventListener('error', this.#onMediaError)
     video.removeEventListener('volumechange', this.#onVolumeChange)
     document.removeEventListener('visibilitychange', this.#onVisibilityChange)
+    document.removeEventListener('fullscreenchange', this.#onFullscreenChange)
+    this.#expanded = false
     this.onEvent = undefined
   }
 
@@ -327,5 +331,13 @@ export class CmcdPlayerMetrics {
 
   #onVisibilityChange = () => {
     this.onEvent?.('b')
+  }
+
+  /** `pe` when the video (or an ancestor) enters fullscreen, `pc` when it leaves; other elements are ignored. */
+  #onFullscreenChange = () => {
+    const expanded = document.fullscreenElement?.contains(this.#video) ?? false
+    if (expanded === this.#expanded) return
+    this.#expanded = expanded
+    this.onEvent?.(expanded ? 'pe' : 'pc')
   }
 }

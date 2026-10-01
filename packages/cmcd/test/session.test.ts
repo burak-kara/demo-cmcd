@@ -338,6 +338,15 @@ describe('CmcdSession', () => {
 })
 
 describe('cmcdPublishTrack', () => {
+  it.each(['pe', 'pc'] as const)('requests the %s event by default', async (event) => {
+    const client = new FakeClient()
+    const { s } = session(client, [cmcdTrack(cmcdPublishTrack('moqtail/red-fox', ['video']))])
+    s.report(event)
+    expect(s.targets[0]!.reports).toBe(1)
+    client.accept()
+    await s.stop()
+  })
+
   it('points viewers at the collector only when one is given (MSF-01 §5.2.36)', () => {
     const at = (uri?: string) => cmcdPublishTrack('moqtail/red-fox', ['video'], uri)
     expect(at('moqt://collector.test:4443').connectionUri).toBe('moqt://collector.test:4443')

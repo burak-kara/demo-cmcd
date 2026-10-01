@@ -16,7 +16,7 @@
 
 // @vitest-environment happy-dom
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CMSFTrack } from 'moqtail'
 import { CmcdPlayerMetrics } from '../src/player-metrics'
 
@@ -235,6 +235,47 @@ describe('CmcdPlayerMetrics', () => {
     // A new source restarts the element's counter.
     dropped = 1
     expect(metrics.snapshot().dfa).toBe(5)
+  })
+
+  describe('fullscreen', () => {
+    const fullscreen = (el: Element | null) => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => el })
+      document.dispatchEvent(new Event('fullscreenchange'))
+    }
+    afterEach(() => fullscreen(null))
+
+    it('reports pe on entering fullscreen and pc on leaving it', () => {
+      const { video, onEvent } = setup()
+      fullscreen(video)
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith('pe')
+      onEvent.mockClear()
+      fullscreen(null)
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith('pc')
+    })
+
+    it('reports pe when an ancestor of the video goes fullscreen', () => {
+      const { video, onEvent } = setup()
+      const wrapper = document.createElement('div')
+      wrapper.append(video)
+      fullscreen(wrapper)
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith('pe')
+    })
+
+    it('ignores fullscreen of an unrelated element', () => {
+      const { onEvent } = setup()
+      const other = document.createElement('div')
+      fullscreen(other)
+      fullscreen(null)
+      expect(onEvent).not.toHaveBeenCalled()
+    })
+
+    it('stops reporting fullscreen changes after dispose', () => {
+      const { video, metrics, onEvent } = setup()
+      metrics.dispose()
+      fullscreen(video)
+      fullscreen(null)
+      expect(onEvent).not.toHaveBeenCalled()
+    })
   })
 
   it('stops reporting after dispose', () => {

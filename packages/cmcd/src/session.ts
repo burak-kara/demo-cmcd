@@ -60,7 +60,7 @@ const MAX_BACKLOG_GROUPS = 64
 
 /** Default report configuration used by the Publish tab and the `?cmcd=1` fallback. */
 export const DEFAULT_CMCD_CONFIG = {
-  events: ['t', 'ps', 'e', 'bc', 'b', 'm', 'um'],
+  events: ['t', 'ps', 'e', 'bc', 'b', 'm', 'um', 'pe', 'pc'],
   interval: 5000,
   enabledKeys: [
     'bg',
