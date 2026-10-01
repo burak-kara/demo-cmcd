@@ -15,15 +15,21 @@
  */
 
 import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
 
-/** Renders `hook` in a probe component on document.body; unmount with `render(null, document.body)`. */
+/**
+ * Renders `hook` in a probe component on document.body and runs its effects; unmount with
+ * `render(null, document.body)`.
+ */
 export function renderHook<T>(hook: () => T): { current(): T } {
   let latest: { value: T } | undefined;
   const Probe = () => {
     latest = { value: hook() };
     return null;
   };
-  render(h(Probe, null), document.body);
+  act(() => {
+    render(h(Probe, null), document.body);
+  });
   return {
     current() {
       if (!latest) throw new Error('hook did not render');
