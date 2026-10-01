@@ -17,20 +17,30 @@
 import { logger, MOQtailClient, RequestError, Tuple } from 'moqtail'
 import { TrackChannel, type PublishClient } from './track-channel'
 
+export interface PublishSessionOptions {
+  /** Called once when the connection ends other than by {@link PublishSession.close}, e.g. the relay went away. */
+  onClosed?: (reason: unknown) => void
+  connect?: (url: string) => Promise<PublishClient>
+}
+
 /** A MOQT connection that announces one namespace and publishes tracks under it. */
 export class PublishSession {
   readonly #client: PublishClient
   readonly #namespace: string
+  #closing = false
 
-  private constructor(client: PublishClient, namespace: string) {
+  private constructor(client: PublishClient, namespace: string, onClosed?: (reason: unknown) => void) {
     this.#client = client
     this.#namespace = namespace
+    client.onSessionTerminated = (reason) => {
+      if (!this.#closing) onClosed?.(reason)
+    }
   }
 
   static async open(
     relayUrl: string,
     namespace: string,
-    connect: (url: string) => Promise<PublishClient> = (url) => MOQtailClient.new({ url }),
+    { onClosed, connect = (url) => MOQtailClient.new({ url }) }: PublishSessionOptions = {},
   ): Promise<PublishSession> {
     const client = await connect(relayUrl)
     const result = await client.publishNamespace(Tuple.fromUtf8Path(namespace))
@@ -38,7 +48,7 @@ export class PublishSession {
       await client.disconnect().catch((error) => logger.debug('publisher', 'disconnect failed', error))
       throw new Error(`PUBLISH_NAMESPACE ${namespace} rejected: ${result.reasonPhrase.phrase}`)
     }
-    return new PublishSession(client, namespace)
+    return new PublishSession(client, namespace, onClosed)
   }
 
   track(name: string, priority: number): Promise<TrackChannel> {
@@ -46,6 +56,7 @@ export class PublishSession {
   }
 
   async close(): Promise<void> {
+    this.#closing = true
     await this.#client
       .unpublishNamespace(Tuple.fromUtf8Path(this.#namespace))
       .catch((error) => logger.debug('publisher', 'unpublishNamespace failed', error))

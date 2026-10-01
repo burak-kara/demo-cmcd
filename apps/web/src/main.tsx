@@ -14,8 +14,18 @@
  * limitations under the License.
  */
 
+import { logger, LogLevel, setLogLevel } from 'moqtail';
 import { render } from 'preact';
 import { App } from './app.tsx';
+import { parseLogLevel } from './lib/utils';
 import './index.css';
+
+const initial = new URLSearchParams(window.location.search).get('logLevel') ?? 'warn';
+setLogLevel(parseLogLevel(initial) ?? LogLevel.WARN);
+window.setMOQtailLogLevel = raw => {
+  const level = parseLogLevel(raw);
+  if (level === null) logger.warn('app', `unknown log level "${raw}"`);
+  else setLogLevel(level);
+};
 
 render(<App />, document.getElementById('app')!);

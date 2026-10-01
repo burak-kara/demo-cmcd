@@ -17,7 +17,7 @@
 import { describe, expect, it } from 'vitest'
 import { ReasonPhrase, RequestError, RequestErrorCode, type MoqtObject, type Track } from 'moqtail'
 import type { PublisherCatalog } from '@demo-cmcd/msf'
-import { CatalogPublisher, TrackChannel, locWallClockMs, type PublishClient } from '../src'
+import { CatalogPublisher, PublishSession, TrackChannel, locWallClockMs, type PublishClient } from '../src'
 
 /** The RequestError packages/cmcd/test/session.test.ts passes as `reject`. */
 const rejected = () => new RequestError(RequestErrorCode.Unauthorized, 0n, new ReasonPhrase('no'))
@@ -97,5 +97,41 @@ describe('CatalogPublisher', () => {
     await flush()
     const sent = JSON.parse(new TextDecoder().decode(client.objects[0]!.payload!))
     expect(sent.tracks[0].initData).toBe('AAEC')
+  })
+})
+
+/** A connection that, like MOQtailClient, calls onSessionTerminated whenever it ends. */
+class FakeConnection extends FakeClient {
+  onSessionTerminated?: (reason?: unknown) => void
+  async publishNamespace() {
+    return { requestId: 0n }
+  }
+  async unpublishNamespace() {}
+  async disconnect(reason?: unknown) {
+    this.onSessionTerminated?.(reason)
+  }
+}
+
+describe('PublishSession', () => {
+  const open = (client: FakeConnection, onClosed: (reason: unknown) => void) =>
+    PublishSession.open('moqt://relay', 'moqtail/red-fox', {
+      onClosed,
+      connect: async () => client as unknown as PublishClient,
+    })
+
+  it('reports a connection that ends on its own', async () => {
+    const client = new FakeConnection()
+    const closed: unknown[] = []
+    await open(client, (reason) => closed.push(reason))
+    client.onSessionTerminated!(new Error('relay gone'))
+    expect(closed).toEqual([new Error('relay gone')])
+  })
+
+  it('does not report its own close', async () => {
+    const client = new FakeConnection()
+    const closed: unknown[] = []
+    const session = await open(client, (reason) => closed.push(reason))
+    await session.close()
+    expect(closed).toEqual([])
   })
 })

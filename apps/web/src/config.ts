@@ -14,4 +14,6 @@
  * limitations under the License.
  */
 
-export { Logger } from './logger';
+/** Relay the Watch and Publish tabs start with; set VITE_DEFAULT_RELAY_URL to change it. */
+export const DEFAULT_RELAY_URL =
+  import.meta.env.VITE_DEFAULT_RELAY_URL ?? 'moqt://relay.moqtail.dev';

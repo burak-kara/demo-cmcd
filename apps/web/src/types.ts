@@ -18,6 +18,7 @@ import type { CMSF } from 'moqtail';
 
 export type Track = CMSF['tracks'][number];
 export type Status = 'idle' | 'connecting' | 'ready' | 'restarting' | 'playing' | 'error';
+export type Tab = 'watch' | 'publish';
 
 export interface PresetNamespace {
   name: string;

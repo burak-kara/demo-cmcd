@@ -18,7 +18,7 @@ import { useState, useRef, useEffect } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { cn } from '@/lib/utils';
 import { LuChevronDown, LuCheck, LuLoader } from 'react-icons/lu';
-import type { Track, Status, Presets } from '@/types';
+import type { Track, Status, Presets, Tab } from '@/types';
 import presets from '@/presets.json';
 import { PublisherPanel, type PublisherPanelProps } from './PublisherPanel';
 import { CmcdStatus } from './CmcdStatus';
@@ -315,8 +315,6 @@ function TrackGroup({
   );
 }
 
-type Tab = 'watch' | 'publish';
-
 function TabButton({
   active,
   onClick,
@@ -342,8 +340,7 @@ function TabButton({
   );
 }
 
-export interface SidebarProps {
-  // Watch tab
+export interface WatchPanelProps {
   relayUrl: string;
   onRelayUrlChange: (url: string) => void;
   namespace: string;
@@ -356,30 +353,30 @@ export interface SidebarProps {
   onTrackChange: (track: Track, checked: boolean) => void;
   error: string | null;
   cmcd: CmcdTargetView[] | null;
-  // Tab
+}
+
+export interface SidebarProps {
   tab: Tab;
   onTabChange: (tab: Tab) => void;
-  // Publish tab
+  watch: WatchPanelProps;
   publishProps: PublisherPanelProps;
 }
 
-export function Sidebar({
-  relayUrl,
-  onRelayUrlChange,
-  namespace,
-  onNamespaceChange,
-  status,
-  tracks,
-  selectedVideo,
-  selectedAudio,
-  onConnect,
-  onTrackChange,
-  error,
-  cmcd,
-  tab,
-  onTabChange,
-  publishProps,
-}: SidebarProps) {
+export function Sidebar({ tab, onTabChange, watch, publishProps }: SidebarProps) {
+  const {
+    relayUrl,
+    onRelayUrlChange,
+    namespace,
+    onNamespaceChange,
+    status,
+    tracks,
+    selectedVideo,
+    selectedAudio,
+    onConnect,
+    onTrackChange,
+    error,
+    cmcd,
+  } = watch;
   const isBusy = status === 'connecting' || status === 'restarting';
   const hasTracks = tracks.length > 0;
   const videoTracks = tracks.filter(t => t.role === 'video');

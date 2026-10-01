@@ -19,8 +19,21 @@
 interface ImportMetaEnv {
   readonly VITE_BUILD_COMMIT?: string;
   readonly VITE_BUILD_DATE?: string;
+  /** Relay the Watch and Publish tabs start with. */
+  readonly VITE_DEFAULT_RELAY_URL?: string;
 }
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;
+}
+
+/** Chrome's MediaStreamTrackProcessor (not in lib.dom). */
+declare class MediaStreamTrackProcessor<T extends VideoFrame | AudioData = VideoFrame> {
+  constructor(init: { track: MediaStreamTrack; maxBufferSize?: number });
+  readonly readable: ReadableStream<T>;
+}
+
+interface Window {
+  /** Changes the log level from the console, e.g. `setMOQtailLogLevel('debug')`. */
+  setMOQtailLogLevel?: (raw: string) => void;
 }

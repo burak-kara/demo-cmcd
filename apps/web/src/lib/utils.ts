@@ -15,9 +15,8 @@
  */
 
 import clsx, { type ClassValue } from 'clsx';
-import { LogLevel, MOQtailClient } from 'moqtail';
+import { LogLevel } from 'moqtail';
 import { twMerge } from 'tailwind-merge';
-import { logger, Logger } from './logger';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -28,39 +27,20 @@ export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-type AppLogLevel = 'debug' | 'info' | 'warn' | 'error';
-
-export function parseLogLevel(
-  raw: string | null | undefined,
-): { app: AppLogLevel; moq: LogLevel } | null {
+export function parseLogLevel(raw: string | null | undefined): LogLevel | null {
   switch (raw?.toLowerCase()) {
     case 'debug':
-      return { app: 'debug', moq: LogLevel.DEBUG };
+      return LogLevel.DEBUG;
     case 'log':
     case 'info':
-      return { app: 'info', moq: LogLevel.LOG };
+      return LogLevel.LOG;
     case 'warn':
-      return { app: 'warn', moq: LogLevel.WARN };
+      return LogLevel.WARN;
     case 'error':
-      return { app: 'error', moq: LogLevel.ERROR };
+      return LogLevel.ERROR;
     case 'none':
-      return { app: 'error', moq: LogLevel.NONE };
+      return LogLevel.NONE;
     default:
       return null;
   }
 }
-
-export function applyLogLevel(level: { app: AppLogLevel; moq: LogLevel }) {
-  Logger.setLevel(level.app);
-  MOQtailClient.setLogLevel(level.moq);
-}
-
-(window as any).setMOQtailLogLevel = (raw: string) => {
-  const level = parseLogLevel(raw);
-  if (!level) {
-    logger.warn('player', `MOQtail unknown log level: "${raw}"`);
-    return;
-  }
-  applyLogLevel(level);
-  logger.info('player', `MOQtail log level set to "${raw}"`);
-};
