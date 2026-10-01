@@ -29,7 +29,8 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - Public documents live in `docs/`. The local docs are ignored only through the "Local docs"
   block of `.git/info/exclude`: never list them in `.gitignore`, never name them in a tracked
   file or a commit message, and check `git status --untracked-files=all docs/` before staging.
-  `README.md` and this file stay at the root; tool-defined files stay where the tool needs them
+  `README.md` and this file stay at the root; an app's guide is its own `README.md`
+  (`apps/collector/README.md`); tool-defined files stay where the tool needs them
   (`.claude/skills/*/SKILL.md`, `.claude/agents/*.md`).
 - Prettier: the root config (`semi: false`, width 120) applies to `packages/*`; `apps/web`
   has its own (`semi: true`, width 100, `arrowParens: avoid`). `npm run format` only checks;
@@ -52,7 +53,7 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
   `npm test`.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
 - The ClickHouse round-trip test is `#[ignore]`d: run it with the compose stack up
-  (`docs/collector.md`, Development).
+  (`apps/collector/README.md`, Development).
 - One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
 - End-to-end (hidden tabs, CMCD in ClickHouse): `dev/e2e/hidden-viewer.mjs`, with the relay,
   collector, vite and a throwaway Chrome.

@@ -38,7 +38,7 @@ Each object is an Event Timeline document. Its records are checked the way `pack
 
 - **Docker** with Compose, for ClickHouse and Grafana.
 - **A Rust toolchain**, to build and run the collector.
-- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector needs a trusted certificate, just as the relay does. It uses the same mkcert certificate as the relay, `cert/cert.pem` and `cert/key.pem`; the [README](../README.md) shows how to create it. The certificate must cover the host players connect to (`localhost` for local runs).
+- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector needs a trusted certificate, just as the relay does. It uses the same mkcert certificate as the relay, `cert/cert.pem` and `cert/key.pem`; the [README](../../README.md) shows how to create it. The certificate must cover the host players connect to (`localhost` for local runs).
 
 Run every command below from the repository root. The default certificate paths are relative to it.
 
@@ -70,7 +70,7 @@ Run every command below from the repository root. The default certificate paths 
 
 ### With the demo client (`apps/web`)
 
-1. Start a relay and the client, as the [README](../README.md) describes.
+1. Start a relay and the client, as the [README](../../README.md) describes.
 2. On the **Publish** tab, choose a source and keep **Request CMCD from viewers** on.
 3. Set **CMCD collector** to the collector's URL: `moqt://localhost:4443` for a local collector. Viewers on other machines need a URL they can reach, and the certificate must cover that host.
 4. Click **Go Live**, then open the watch URL and click **Connect**.
@@ -182,7 +182,7 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 | `sid`                             | the session id, also a column of its own because the table is sorted by it                                     |
 | `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                               |
 
-`data.ltc` and `data.pt` compare the player's clock with the publisher's; they are only as accurate as those two clocks agree (see Known limitations in [README.md](../README.md#known-limitations)).
+`data.ltc` and `data.pt` compare the player's clock with the publisher's; they are only as accurate as those two clocks agree (see Known limitations in [README.md](../../README.md#known-limitations)).
 
 ### Every CMCD key is a typed column of `data`
 
@@ -294,4 +294,4 @@ CMCD_CLICKHOUSE_URL=http://localhost:8123 CMCD_CLICKHOUSE_PASSWORD=cmcd \
   cargo test -p cmcd-collector -- --ignored
 ```
 
-To change what a valid record is, edit `dev/conformance/cmcd/records.json` first, then fix whichever receiver fails (see [conformance.md](conformance.md)).
+To change what a valid record is, edit `dev/conformance/cmcd/records.json` first, then fix whichever receiver fails (see [conformance.md](../../docs/conformance.md)).
