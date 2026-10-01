@@ -33,12 +33,14 @@ import {
   keyframeEvery,
   KEYFRAME_INTERVAL_S,
   OPUS_FRAME_US,
+  SCREEN_AUDIO_TRACK,
   SCREEN_ENCODER_CONFIG,
-  TEST_AUDIO_CONFIG,
+  SILENT_AUDIO_CONFIG,
   TEST_AUDIO_TRACK,
   TEST_ENCODER_CONFIG,
 } from './encoding';
-import { startCapture, type Capture } from './sources';
+import { SILENT_AUDIO_TICK_HZ, SilentAudio } from './silent-audio';
+import { startCapture, startPacedCapture, type Capture } from './sources';
 import { TestPattern } from './test-pattern';
 
 const CATALOG_PRIORITY = 0;
@@ -57,7 +59,10 @@ export interface PublisherConfig {
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Publishes the enabled sources, one track each, plus a catalog, under one namespace. */
+/**
+ * Publishes the enabled sources (a silent audio track with Test Source and screen share), plus a
+ * catalog, under one namespace.
+ */
 export class Publisher {
   readonly #config: PublisherConfig;
   readonly #pipelines: Array<VideoTrackPipeline | AudioTrackPipeline> = [];
@@ -65,6 +70,7 @@ export class Publisher {
   #session: PublishSession | null = null;
   #catalog: CatalogPublisher | null = null;
   #testPattern: TestPattern | null = null;
+  #screenAudio: SilentAudio | null = null;
   #stopped = false;
 
   constructor(config: PublisherConfig) {
@@ -119,6 +125,7 @@ export class Publisher {
     this.#stopped = true;
     this.#catalog?.stop();
     this.#testPattern?.stop();
+    this.#screenAudio?.stop();
     for (const capture of this.#captures) capture.stop();
     for (const pipeline of this.#pipelines) pipeline.close();
     await this.#session?.close();
@@ -153,11 +160,12 @@ export class Publisher {
     const every = keyframeEvery(config.framerate, KEYFRAME_INTERVAL_S[kind]);
 
     if (kind === 'test') {
-      const audio = await this.#startTestAudio(
+      const audio = await this.#startSilentAudio(
+        TEST_AUDIO_TRACK,
+        config.framerate,
         session,
         catalog,
         catalogPublisher,
-        config.framerate,
       );
       this.#testPattern = new TestPattern({
         width: config.width,
@@ -167,47 +175,78 @@ export class Publisher {
         label: namespace,
         video,
         audio,
-        framesPerTick: TEST_AUDIO_CONFIG.sampleRate / config.framerate,
+        framesPerTick: SILENT_AUDIO_CONFIG.sampleRate / config.framerate,
       });
       this.#testPattern.start();
       return;
     }
     const track = source.stream?.getVideoTracks()[0];
     if (!track) throw new Error(`${kind} source has no video track`);
+    if (kind === 'camera') {
+      this.#captures.push(
+        startCapture({
+          pipeline: video,
+          track,
+          width: config.width,
+          height: config.height,
+          keyframeEvery: every,
+          redraw: source.embedTimestamp,
+          embedTimestamp: source.embedTimestamp,
+        }),
+      );
+      return;
+    }
+    // Screen frames arrive only when the content changes: a clock paces the video, and both
+    // timelines start with the first captured frame.
+    const audio = await this.#startSilentAudio(
+      SCREEN_AUDIO_TRACK,
+      SILENT_AUDIO_TICK_HZ,
+      session,
+      catalog,
+      catalogPublisher,
+    );
+    const silent = audio && new SilentAudio(audio);
+    this.#screenAudio = silent;
     this.#captures.push(
-      startCapture({
+      startPacedCapture({
         pipeline: video,
         track,
         width: config.width,
         height: config.height,
+        fps: config.framerate,
         keyframeEvery: every,
-        redraw: kind === 'screen' || source.embedTimestamp,
         embedTimestamp: source.embedTimestamp,
+        onFirstFrame: () => silent?.start(),
+        onEnded: () => silent?.stop(),
       }),
     );
   }
 
-  /** The test source's silent Opus track (keeps hidden viewers playing); null without Opus. */
-  async #startTestAudio(
+  /**
+   * A silent Opus track (keeps hidden viewers playing), one object per tick of an `fps` clock;
+   * null without Opus.
+   */
+  async #startSilentAudio(
+    trackName: string,
+    fps: number,
     session: PublishSession,
     catalog: PublisherCatalog,
     catalogPublisher: CatalogPublisher,
-    fps: number,
   ): Promise<AudioTrackPipeline | null> {
     const packetsPerTick = 1_000_000 / OPUS_FRAME_US / fps;
     if (!Number.isInteger(packetsPerTick)) {
-      throw new Error(`test source fps ${fps} does not fit whole 20 ms Opus packets`);
+      throw new Error(`${trackName} fps ${fps} does not fit whole 20 ms Opus packets`);
     }
-    const cfg = TEST_AUDIO_CONFIG;
+    const cfg = SILENT_AUDIO_CONFIG;
     if (
       typeof AudioEncoder === 'undefined' ||
       !(await AudioEncoder.isConfigSupported(cfg)).supported
     ) {
-      logger.warn('publisher', 'Opus encoding not supported: test source publishes video only');
+      logger.warn('publisher', `Opus encoding not supported: ${trackName} not published`);
       return null;
     }
     catalog.tracks.push({
-      name: TEST_AUDIO_TRACK,
+      name: trackName,
       role: 'audio',
       packaging: 'cmaf',
       codec: cfg.codec,
@@ -217,12 +256,12 @@ export class Publisher {
       timescale: CMAFAudioMuxer.TIMESCALE,
     });
     const audio = new AudioTrackPipeline({
-      channel: await session.track(TEST_AUDIO_TRACK, MEDIA_PRIORITY),
+      channel: await session.track(trackName, MEDIA_PRIORITY),
       config: cfg,
       packetsPerObject: packetsPerTick,
       groupDurationUs: 1_000_000,
-      onInit: init => catalogPublisher.setInitData(TEST_AUDIO_TRACK, init),
-      onError: e => this.#encoderError(TEST_AUDIO_TRACK, e),
+      onInit: init => catalogPublisher.setInitData(trackName, init),
+      onError: e => this.#encoderError(trackName, e),
     });
     this.#pipelines.push(audio);
     return audio;

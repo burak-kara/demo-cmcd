@@ -45,12 +45,13 @@ export const TEST_ENCODER_CONFIG: VideoEncoderConfig & { framerate: number } = {
   avc: { format: 'avc' },
 };
 
-// Silent audio for the test source. Chrome pauses video-only media while its tab is hidden,
-// but keeps playing media with an unmuted audio track, so viewers watching in a background
-// tab keep playing.
+// Silent audio for the test and screen sources. Chrome pauses video-only media while its tab is
+// hidden, but keeps playing media with an unmuted audio track, so viewers watching in a
+// background tab keep playing.
 export const TEST_AUDIO_TRACK = 'audio';
+export const SCREEN_AUDIO_TRACK = 'screen-audio';
 export const OPUS_FRAME_US = 20_000;
-export const TEST_AUDIO_CONFIG = {
+export const SILENT_AUDIO_CONFIG = {
   codec: 'opus',
   sampleRate: 48000,
   numberOfChannels: 1,

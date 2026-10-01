@@ -78,7 +78,9 @@ Then, in Chrome:
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
-The Test Source carries a silent audio track, so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A muted viewer can still be paused there, and reports the pause.
+The Test Source carries a silent audio track (screen share publishes one too, `screen-audio`), so a viewer in a background tab keeps playing (Chrome pauses video-only media in hidden tabs). A muted viewer can still be paused there, and reports the pause.
+
+Screen share encodes at a steady 30 fps with a keyframe every 2 s, even when the screen does not change (Chrome then delivers no new frames), so a viewer can join a still screen.
 
 The [collector's README](apps/collector/README.md) covers the collector, the dashboard, the stored records and troubleshooting.
 

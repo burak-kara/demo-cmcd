@@ -16,7 +16,7 @@
 
 import type { AudioTrackPipeline, VideoTrackPipeline } from '@demo-cmcd/media';
 import { logger } from 'moqtail';
-import { TEST_AUDIO_CONFIG } from './encoding';
+import { SILENT_AUDIO_CONFIG } from './encoding';
 import FrameClockWorker from './frame-clock.worker?worker';
 
 export interface TestPatternOptions {
@@ -67,7 +67,7 @@ export class TestPattern {
     const frameDurationUs = Math.round(1_000_000 / fps);
     // AudioData copies its input, so one zeroed buffer serves every tick.
     const silence = new Float32Array(
-      audio ? framesPerTick * TEST_AUDIO_CONFIG.numberOfChannels : 0,
+      audio ? framesPerTick * SILENT_AUDIO_CONFIG.numberOfChannels : 0,
     );
     const clock = new FrameClockWorker();
     this.#clock = clock;
@@ -136,8 +136,8 @@ export class TestPattern {
       if (audio?.ready) {
         const samples = new AudioData({
           format: 'f32-planar',
-          sampleRate: TEST_AUDIO_CONFIG.sampleRate,
-          numberOfChannels: TEST_AUDIO_CONFIG.numberOfChannels,
+          sampleRate: SILENT_AUDIO_CONFIG.sampleRate,
+          numberOfChannels: SILENT_AUDIO_CONFIG.numberOfChannels,
           numberOfFrames: framesPerTick,
           timestamp: ts,
           data: silence,
