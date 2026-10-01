@@ -67,6 +67,9 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
 
   const playerRef = useRef<Player | null>(null);
   const bufferRef = useRef<MSEBuffer | null>(null);
+  // Connect, a track switch and reset each start a new generation; an older one that resumes
+  // after an await stops there, so it neither plays nor reports over the newer one.
+  const generationRef = useRef(0);
 
   const {
     targets: cmcdTargets,
@@ -86,61 +89,78 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
     setNamespace(parts.namespace);
   }, []);
 
+  // Takes the player and buffer before awaiting, so a player created meanwhile is kept.
   const disposePlayer = useCallback(async () => {
-    if (playerRef.current) {
+    const player = playerRef.current;
+    const buffer = bufferRef.current;
+    playerRef.current = null;
+    bufferRef.current = null;
+    if (player) {
       try {
-        await playerRef.current.dispose();
+        await player.dispose();
       } catch (err) {
         logger.debug('app', `player dispose failed: ${(err as Error).message}`);
       }
-      playerRef.current = null;
     }
-    if (bufferRef.current) {
+    if (buffer) {
       try {
-        bufferRef.current.dispose();
+        buffer.dispose();
       } catch (err) {
         logger.debug('app', `buffer dispose failed: ${(err as Error).message}`);
       }
-      bufferRef.current = null;
     }
   }, []);
 
-  const initializePlaybackSession = useCallback(async () => {
-    if (!videoRef.current) return null;
+  // Returns null when the video element is gone or `generation` was replaced meanwhile.
+  const initializePlaybackSession = useCallback(
+    async (generation: number) => {
+      const isCurrent = () => generationRef.current === generation;
+      if (!videoRef.current) return null;
 
-    logger.log('app', `initializePlaybackSession: relay="${relayUrl}" ns="${namespace}"`);
-    const player = new Player({
-      relayUrl,
-      namespace: Tuple.fromUtf8Path(namespace),
-      receiveCatalogViaSubscribe: true,
-      onBytesReceived: bytes => metrics()?.onBytesReceived(bytes),
-      onMediaAppended: info => metrics()?.onMediaAppended(info),
-      onStreamError: (track, err) => {
-        metrics()?.error('MEDIA_APPEND_FAILED', true);
-        setError(`${track}: ${err instanceof Error ? err.message : String(err)}`);
-        setStatus('error');
-      },
-    });
-    playerRef.current = player;
-    metrics()?.attach(player);
+      logger.log('app', `initializePlaybackSession: relay="${relayUrl}" ns="${namespace}"`);
+      const player = new Player({
+        relayUrl,
+        namespace: Tuple.fromUtf8Path(namespace),
+        receiveCatalogViaSubscribe: true,
+        onBytesReceived: bytes => {
+          if (isCurrent()) metrics()?.onBytesReceived(bytes);
+        },
+        onMediaAppended: info => {
+          if (isCurrent()) metrics()?.onMediaAppended(info);
+        },
+        onStreamError: (track, err) => {
+          if (!isCurrent()) return;
+          metrics()?.error('MEDIA_APPEND_FAILED', true);
+          setError(`${track}: ${err instanceof Error ? err.message : String(err)}`);
+          setStatus('error');
+        },
+      });
+      playerRef.current = player;
+      metrics()?.attach(player);
 
-    const catalog = await player.initialize();
-    const allTracks = sortTracks(catalog.getTracks());
-    logger.log(
-      'app',
-      `initializePlaybackSession: ${allTracks.length} track(s): ${allTracks.map(t => `${t.name}(${t.role})`).join(', ')}`,
-    );
-    setTracks(allTracks);
+      const catalog = await player.initialize();
+      if (!isCurrent()) return null;
+      const allTracks = sortTracks(catalog.getTracks());
+      logger.log(
+        'app',
+        `initializePlaybackSession: ${allTracks.length} track(s): ${allTracks.map(t => `${t.name}(${t.role})`).join(', ')}`,
+      );
+      setTracks(allTracks);
 
-    await player.attachMedia(videoRef.current);
-    bufferRef.current = new MSEBuffer(videoRef.current);
-    logger.log('app', 'initializePlaybackSession: media attached, MSEBuffer created');
+      await player.attachMedia(videoRef.current);
+      if (!isCurrent()) return null;
+      bufferRef.current = new MSEBuffer(videoRef.current);
+      logger.log('app', 'initializePlaybackSession: media attached, MSEBuffer created');
 
-    return { player, allTracks, catalog };
-  }, [videoRef, relayUrl, namespace, metrics]);
+      return { player, allTracks, catalog };
+    },
+    [videoRef, relayUrl, namespace, metrics],
+  );
 
   const connect = useCallback(async () => {
     if (!videoRef.current) return;
+    const generation = ++generationRef.current;
+    const isCurrent = () => generationRef.current === generation;
     setStatus('connecting');
     setError(null);
     setTracks([]);
@@ -149,10 +169,11 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
 
     void stopCmcd();
     await disposePlayer();
+    if (!isCurrent()) return;
     beginCmcd(videoRef.current);
 
     try {
-      const session = await initializePlaybackSession();
+      const session = await initializePlaybackSession(generation);
       if (!session) return;
 
       const { player, allTracks, catalog } = session;
@@ -171,8 +192,10 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
         setStatus('restarting');
         await player.addMediaTrack(firstVideo.name);
         if (firstAudio) await player.addMediaTrack(firstAudio.name);
+        if (!isCurrent()) return;
         logger.log('app', 'connect: addMediaTrack done, calling startMedia');
         await player.startMedia();
+        if (!isCurrent()) return;
         logger.log('app', 'connect: startMedia done — status=playing');
         setStatus('playing');
       } else {
@@ -180,6 +203,8 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
         setStatus('ready');
       }
     } catch (err) {
+      // A replaced connect fails because its player was disposed: not a playback failure.
+      if (!isCurrent()) return;
       logger.error('app', `connect: error — ${(err as Error).message}`);
       metrics()?.error('PLAYBACK_START_FAILED', true);
       setError((err as Error).message);
@@ -193,9 +218,11 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
   const startPlayback = useCallback(
     async (videoTrack: string | null, audioTrack: string | null) => {
       if (!videoRef.current) return;
+      const generation = ++generationRef.current;
+      const isCurrent = () => generationRef.current === generation;
       if (!videoTrack && !audioTrack) {
         await disposePlayer();
-        setStatus('ready');
+        if (isCurrent()) setStatus('ready');
         return;
       }
 
@@ -206,12 +233,16 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
       setStatus('restarting');
       metrics()?.beginLoad();
       await disposePlayer();
+      if (!isCurrent()) return;
+      // A switch that replaced a Connect before it started reporting reports in its place.
+      if (!metrics()) beginCmcd(videoRef.current);
 
       try {
-        const session = await initializePlaybackSession();
+        const session = await initializePlaybackSession(generation);
         if (!session) return;
 
-        const { player, allTracks } = session;
+        const { player, allTracks, catalog } = session;
+        startCmcd(catalog, player.catalogPayload);
         metrics()?.setTracks(allTracks, {
           video: allTracks.find(t => t.name === videoTrack),
           audio: allTracks.find(t => t.name === audioTrack),
@@ -219,12 +250,16 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
 
         if (videoTrack) await player.addMediaTrack(videoTrack);
         if (audioTrack) await player.addMediaTrack(audioTrack);
+        if (!isCurrent()) return;
 
         logger.log('app', 'startPlayback: calling startMedia');
         await player.startMedia();
+        if (!isCurrent()) return;
         logger.log('app', 'startPlayback: startMedia done — status=playing');
         setStatus('playing');
       } catch (err) {
+        // A replaced switch fails because its player was disposed: not a playback failure.
+        if (!isCurrent()) return;
         logger.error('app', `startPlayback: error — ${(err as Error).message}`);
         metrics()?.error('TRACK_SWITCH_FAILED', true);
         setError((err as Error).message);
@@ -232,7 +267,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
         await disposePlayer();
       }
     },
-    [videoRef, disposePlayer, initializePlaybackSession, metrics],
+    [videoRef, disposePlayer, initializePlaybackSession, metrics, beginCmcd, startCmcd],
   );
 
   const changeTrack = useCallback(
@@ -256,8 +291,10 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
   );
 
   const reset = useCallback(async () => {
+    const generation = ++generationRef.current;
     void stopCmcd();
     await disposePlayer();
+    if (generationRef.current !== generation) return;
     setStatus('idle');
     setError(null);
     setTracks([]);

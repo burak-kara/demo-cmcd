@@ -37,6 +37,10 @@ const media = vi.hoisted(() => ({
   catalog: { payload: new Uint8Array() },
   /** Failures for the player created next. */
   failNext: {} as Partial<Record<'initialize' | 'startMedia', Error>>,
+  /** While set, every `dispose` waits for it (a slow unsubscribe and disconnect). */
+  holdDispose: null as Promise<void> | null,
+  /** While set, every `attachMedia` waits for it. */
+  holdAttach: null as Promise<void> | null,
 }));
 
 vi.mock('@demo-cmcd/media', async importOriginal => {
@@ -64,6 +68,7 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     }
     async attachMedia() {
       this.#call('attachMedia');
+      if (media.holdAttach) await media.holdAttach;
     }
     async addMediaTrack(name: string) {
       this.#call(`addMediaTrack:${name}`);
@@ -73,6 +78,7 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     }
     async dispose() {
       this.#call('dispose');
+      if (media.holdDispose) await media.holdDispose;
     }
     bufferLengthsMs() {
       return {};
@@ -139,6 +145,22 @@ const session = () => {
   return fakeSessions[0]!;
 };
 
+/** Holds every player `dispose` until the returned function is called. */
+function holdDispose(): () => void {
+  let release!: () => void;
+  media.holdDispose = new Promise(resolve => (release = resolve));
+  return () => {
+    media.holdDispose = null;
+    release();
+  };
+}
+
+/** Lets every pending promise chain run to its end. */
+const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+
+/** Players whose last call is not `dispose`. */
+const livePlayers = () => media.players.filter(p => p.calls.at(-1) !== 'dispose');
+
 describe('usePlayback', () => {
   beforeEach(() => useCatalog([VIDEO_LO, VIDEO_HI, AUDIO]));
 
@@ -148,6 +170,8 @@ describe('usePlayback', () => {
     media.buffers.length = 0;
     media.log.length = 0;
     media.failNext = {};
+    media.holdDispose = null;
+    media.holdAttach = null;
     fakeSessions.length = 0;
     history.replaceState(null, '', '/');
   });
@@ -314,5 +338,116 @@ describe('usePlayback', () => {
 
     expect(media.players).toHaveLength(0);
     expect(hook.current().status).toBe('idle');
+  });
+
+  describe('overlapping actions', () => {
+    it('stops a track switch when the Watch tab is left', async () => {
+      const { hook, track, connect } = setup();
+      await connect();
+      const release = holdDispose();
+
+      act(() => hook.current().changeTrack(track('lo'), true));
+      const reset = act(() => hook.current().reset());
+      release();
+      await reset;
+      await settle();
+
+      expect(hook.current().status).toBe('idle');
+      expect(livePlayers()).toHaveLength(0);
+      expect(media.players.flatMap(p => p.calls)).not.toContain('addMediaTrack:lo');
+      expect(session().stopped).toBe(1);
+      expect(session().reports.map(r => r.event)).not.toContain('e');
+      expect(session().reports.slice(-2)).toMatchObject([{ sta: 's' }, { sta: 'q' }]);
+    });
+
+    it('lets a Connect during a track switch own playback', async () => {
+      const { hook, track, connect } = setup();
+      await connect();
+      const release = holdDispose();
+
+      act(() => hook.current().changeTrack(track('lo'), true));
+      const reconnect = connect();
+      release();
+      await reconnect;
+      await settle();
+
+      expect(hook.current().status).toBe('playing');
+      expect(hook.current().selectedVideo).toBe('hi');
+      expect(livePlayers()).toHaveLength(1);
+      expect(livePlayers()[0]!.calls).toContain('addMediaTrack:hi');
+      expect(media.players.flatMap(p => p.calls)).not.toContain('addMediaTrack:lo');
+      expect(fakeSessions).toHaveLength(2);
+      expect(fakeSessions[1]!.reports.map(r => r.event)).not.toContain('e');
+    });
+
+    it('ignores stream errors from a replaced player', async () => {
+      const { hook, track, connect, waitForStatus } = setup();
+      await connect();
+      act(() => hook.current().changeTrack(track('lo'), true));
+      await waitForStatus('playing');
+      await settle();
+
+      act(() => media.players[0]!.options.onStreamError?.('hi', new Error('late')));
+
+      expect(hook.current().status).toBe('playing');
+      expect(hook.current().error).toBeNull();
+      expect(session().reports.map(r => r.event)).not.toContain('e');
+    });
+
+    it('still reports stream errors from the player a switch created', async () => {
+      const { hook, track, connect, waitForStatus } = setup();
+      await connect();
+      act(() => hook.current().changeTrack(track('lo'), true));
+      await waitForStatus('playing');
+
+      act(() => media.players[1]!.options.onStreamError?.('lo', new Error('bad')));
+
+      expect(hook.current().status).toBe('error');
+      expect(session().reports).toContainEqual(
+        expect.objectContaining({ event: 'e', extra: { ec: [{ value: 'MEDIA_APPEND_FAILED' }] } }),
+      );
+    });
+
+    it('reports a track switch made before Connect started reporting', async () => {
+      const { hook, track, connect, waitForStatus } = setup();
+      await connect();
+      const release = holdDispose();
+
+      const reconnect = connect();
+      act(() => hook.current().changeTrack(track('lo'), true));
+      release();
+      await reconnect;
+      await waitForStatus('playing');
+      await settle();
+
+      expect(livePlayers()).toHaveLength(1);
+      expect(livePlayers()[0]!.calls).toContain('addMediaTrack:lo');
+      expect(fakeSessions).toHaveLength(2);
+      expect(fakeSessions[0]!.stopped).toBe(1);
+      expect(fakeSessions[1]!.stopped).toBe(0);
+      expect(fakeSessions[1]!.reports[0]?.event).toBe('ps');
+    });
+
+    it('reports a track switch made while Connect attaches media', async () => {
+      const { hook, track, waitForStatus } = setup();
+      let attached!: () => void;
+      const attaching = new Promise<void>(resolve => (attached = resolve));
+      media.holdAttach = attaching;
+
+      // Outside act: act would hold back the renders until connect resolves.
+      const connecting = hook.current().connect();
+      await vi.waitFor(() => expect(hook.current().tracks).toHaveLength(3));
+      media.holdAttach = null;
+      act(() => hook.current().changeTrack(track('lo'), true));
+      attached();
+      await connecting;
+      await waitForStatus('playing');
+      await settle();
+
+      expect(livePlayers()).toHaveLength(1);
+      expect(livePlayers()[0]!.calls).toContain('addMediaTrack:lo');
+      expect(session().stopped).toBe(0);
+      expect(session().reports[0]?.event).toBe('ps');
+    });
   });
 });

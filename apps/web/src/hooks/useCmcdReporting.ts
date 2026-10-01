@@ -32,7 +32,10 @@ export interface CmcdReporting {
   metrics(): CmcdPlayerMetrics | null;
   /** Starts collecting metrics for a new Connect on `video`. */
   begin(video: HTMLVideoElement): void;
-  /** Starts reporting to the catalog's CMCD targets without waiting for them. */
+  /**
+   * Starts reporting to the catalog's CMCD targets without waiting for them; does nothing while
+   * a session is running.
+   */
   start(catalog: CMSFCatalog, catalogPayload: Uint8Array | null): void;
   stop(): Promise<void>;
 }
@@ -79,7 +82,7 @@ export function useCmcdReporting(relayUrl: string, namespace: string): CmcdRepor
   const start = useCallback(
     (catalog: CMSFCatalog, catalogPayload: Uint8Array | null) => {
       const playerMetrics = metricsRef.current;
-      if (!playerMetrics) return;
+      if (!playerMetrics || cmcdRef.current) return;
       let tracks: CMSFPublishTrack[] = [];
       if (catalogPayload) {
         const found = parsePublishTracks(catalogPayload, CMCD_EVENT_TYPE);
