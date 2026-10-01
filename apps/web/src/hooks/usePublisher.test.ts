@@ -164,16 +164,18 @@ describe('usePublisher', () => {
       expect(source(hook, 'camera')).toMatchObject({ enabled: true, stream });
     });
 
-    it('leaves a denied camera unchecked', async () => {
+    it.each(['camera', 'screen'] as const)('leaves a denied %s unchecked', async kind => {
+      const denied = () => Promise.reject(new DOMException('denied', 'NotAllowedError'));
       installMediaDevices({
         enumerateDevices: async () => [],
-        getUserMedia: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+        getUserMedia: denied,
+        getDisplayMedia: denied,
       });
       const hook = setup();
 
-      await act(() => hook.current().onSourceToggle('camera', true));
+      await act(() => hook.current().onSourceToggle(kind, true));
 
-      expect(source(hook, 'camera').enabled).toBe(false);
+      expect(source(hook, kind).enabled).toBe(false);
     });
 
     it('stops the stream of a disabled source', async () => {

@@ -47,6 +47,7 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
       this.entry = { options, calls: [], failNext: media.failNext };
       media.failNext = {};
       media.players.push(this.entry);
+      media.log.push(`${media.players.length - 1}:new`);
     }
     #call(name: string) {
       this.entry.calls.push(name);
@@ -241,10 +242,11 @@ describe('usePlayback', () => {
     await waitForStatus('playing');
 
     expect(hook.current().selectedVideo).toBe('lo');
-    expect(media.log.filter(c => c === '0:dispose' || c === '1:initialize')).toEqual([
+    expect(media.log.filter(c => c === '0:dispose' || c === '1:new')).toEqual([
       '0:dispose',
-      '1:initialize',
+      '1:new',
     ]);
+    expect(media.buffers[0]!.disposed).toBe(true);
     expect(media.players[1]!.calls).toEqual([
       'initialize',
       'attachMedia',
