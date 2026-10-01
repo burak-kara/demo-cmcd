@@ -74,7 +74,7 @@ npm --workspace web run dev
 Then, in Chrome:
 
 1. Open the dev server URL and switch to the **Publish** tab.
-2. Set the relay URL to `moqt://127.0.0.1:4433`, enable **Test Source**, keep **Request CMCD from viewers** on, and set **CMCD collector** to `moqt://localhost:4443`. Click **Go Live**.
+2. Enable **Test Source**, keep **Request CMCD from viewers** on, and click **Go Live**. `npm run dev` starts with the relay at `moqt://127.0.0.1:4433` and the **CMCD collector** at `moqt://localhost:4443` (`apps/web/.env.development`); override them in the untracked `apps/web/.env.development.local`. Production builds default to `moqt://relay.moqtail.dev` and `moqt://cmcd-collector.moqtail.dev`.
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 

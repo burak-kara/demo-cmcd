@@ -72,7 +72,7 @@ Run every command below from the repository root: the default certificate paths 
 
 1. Start a relay and the client, as the [README](../../README.md) describes.
 2. On the **Publish** tab, choose a source and keep **Request CMCD from viewers** on.
-3. Set **CMCD collector** to the collector's URL: `moqt://localhost:4443` for a local collector. Viewers on other machines need a URL they can reach, and the certificate must cover that host.
+3. `vite dev` pre-fills **CMCD collector** with `moqt://localhost:4443`; otherwise set it to the collector's URL. Viewers on other machines need a URL they can reach, and the certificate must cover that host.
 4. Click **Go Live**, then open the watch URL and click **Connect**.
 
 Each viewer's **Watch** tab lists its CMCD target, `→ cmcd/<namespace>`, with the number of reports sent. Keep viewer windows visible: Chrome defers media playback in hidden tabs, and until playback starts a player reports only `sta=s` (starting).

@@ -21,7 +21,7 @@ import { logger } from 'moqtail';
 import { Publisher } from '@/publish/publisher';
 import type { PublishStatus, SourceKind, SourceState, Tab } from '@/types';
 import type { PublisherPanelProps } from '@/components/PublisherPanel';
-import { DEFAULT_RELAY_URL } from '@/config';
+import { DEFAULT_CMCD_COLLECTOR_URL, DEFAULT_RELAY_URL } from '@/config';
 
 export interface Publishing extends PublisherPanelProps {
   testStream: MediaStream | null;
@@ -57,7 +57,7 @@ export function usePublisher(tab: Tab): Publishing {
   const [publishStatus, setPublishStatus] = useState<PublishStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [requestCmcd, setRequestCmcd] = useState(true);
-  const [cmcdCollectorUrl, setCmcdCollectorUrl] = useState('');
+  const [cmcdCollectorUrl, setCmcdCollectorUrl] = useState(DEFAULT_CMCD_COLLECTOR_URL);
   const publisherRef = useRef<Publisher | null>(null);
 
   // Check device availability when switching to publish tab

@@ -20,6 +20,7 @@ import { act } from 'preact/test-utils';
 import { buildMsfUrl } from '@demo-cmcd/msf';
 import type { PublisherConfig } from '@/publish/publisher';
 import type { SourceKind } from '@/types';
+import { DEFAULT_CMCD_COLLECTOR_URL } from '@/config';
 import { renderHook } from '@/test/render-hook';
 import { usePublisher } from './usePublisher';
 
@@ -206,6 +207,10 @@ describe('usePublisher', () => {
   });
 
   describe('publishing', () => {
+    it('starts with the default CMCD collector', () => {
+      expect(setup().current().cmcdCollectorUrl).toBe(DEFAULT_CMCD_COLLECTOR_URL);
+    });
+
     it('builds the publisher from the form', async () => {
       const hook = setup();
       act(() => {

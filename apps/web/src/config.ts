@@ -17,3 +17,10 @@
 /** Relay the Watch and Publish tabs start with; set VITE_DEFAULT_RELAY_URL to change it. */
 export const DEFAULT_RELAY_URL =
   import.meta.env.VITE_DEFAULT_RELAY_URL ?? 'moqt://relay.moqtail.dev';
+
+/**
+ * CMCD collector the Publish tab starts with; set VITE_DEFAULT_CMCD_COLLECTOR_URL to change it.
+ * Empty in the form means the relay.
+ */
+export const DEFAULT_CMCD_COLLECTOR_URL =
+  import.meta.env.VITE_DEFAULT_CMCD_COLLECTOR_URL ?? 'moqt://cmcd-collector.moqtail.dev';

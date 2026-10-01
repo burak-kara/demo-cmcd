@@ -21,6 +21,8 @@ interface ImportMetaEnv {
   readonly VITE_BUILD_DATE?: string;
   /** Relay the Watch and Publish tabs start with. */
   readonly VITE_DEFAULT_RELAY_URL?: string;
+  /** CMCD collector the Publish tab starts with. */
+  readonly VITE_DEFAULT_CMCD_COLLECTOR_URL?: string;
 }
 
 interface ImportMeta {
