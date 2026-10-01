@@ -107,16 +107,24 @@ Any player that implements the CMCD draft sends its reports there. The collector
 
 Open <http://localhost:3000>. The **CMCD** dashboard is the home page and refreshes every 5 seconds. Viewers need no login; `admin`/`admin` can edit.
 
-| Panel                                           | Shows                                                                                            |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Live sessions                                   | sessions that reported in the last 20 s                                                          |
-| Playback state of live sessions                 | each live session's latest `sta` (playing, rebuffering, paused, …)                               |
-| Startup delay (msd)                             | mean ± std of each session's startup delay                                                       |
-| Rebuffers                                       | total rebuffer count and time across sessions                                                    |
-| Now: latest value of each live session          | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session                              |
-| Last 60 s: every record                         | the same, over every record of the last minute                                                   |
-| Buffer length / measured throughput per session | `bl` and `mtp` over time, one line per session, labeled with the first 5 characters of its `sid` |
-| Records                                         | the latest 500 records, with the full JSON of each                                               |
+The **Namespace** and **Session** variables filter every panel (a session is labeled with the first 8 characters of its `sid`). A session is live if it reported in the last 20 s, whatever the time range, and its latest `sta` is not `q` (quit).
+
+| Row        | Panel                            | Shows                                                                      |
+| ---------- | -------------------------------- | -------------------------------------------------------------------------- |
+| Now        | Live sessions                    | the number of live sessions                                                |
+| Now        | Playback state of live sessions  | each live session's latest `sta` (playing, rebuffering, paused, …)         |
+| Now        | Startup delay (msd)              | mean ± std of each session's startup delay                                 |
+| Now        | Rebuffers (bsa, bsda)            | total rebuffer count and time across sessions                              |
+| Now        | Latest values of live sessions   | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session        |
+| Experience | Playback state (sta) per session | every reported `sta`, one row per session                                  |
+| Experience | Rebuffer ratio per session       | growth of `bsda` over the session's time in the range                      |
+| Experience | Latency (ltc) per session        | `ltc` over time                                                            |
+| Experience | Dropped frames per interval      | growth of `dfa` per interval                                               |
+| Delivery   | bl, mtp, br, pb per session      | buffer length, measured throughput, encoded and playhead bitrate over time |
+| Events     | Event mix (e)                    | records per `e` token over time, with totals                               |
+| Events     | Backgrounded sessions (bg)       | share of sessions reporting `bg` per interval                              |
+| Events     | Errors (ec)                      | records carrying error codes                                               |
+| Records    | Records (collapsed)              | the latest 500 records, with the full JSON of each                         |
 
 ### Query the data yourself
 
