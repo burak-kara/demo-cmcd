@@ -18,8 +18,10 @@ Run from the repository root. Stop on nothing; collect the results.
    ```bash
    { git diff --name-only --diff-filter=d main...; git diff --name-only --diff-filter=d HEAD; git ls-files --others --exclude-standard; } \
      | sort -u | grep -v -e '^\.remember/' -e '^\.superpowers/' \
-     | xargs npx prettier --check --ignore-unknown
+     | tr '\n' '\0' | xargs -0 npx prettier --check --ignore-unknown
    ```
+
+   `xargs -0`: some paths can contain spaces.
 
 2. **Build**: `npm run build`. If it fails because the `moqtail` package has no build output, run
    `npm run setup` once and retry.
