@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One player's MOQT session. The player connects because its catalog names this
-//! collector as the `connectionUri` of a CMCD publish track (MSF-01 §5.2.36), and
-//! PUBLISHes that track here. The collector accepts PUBLISH under its namespace prefix,
+//! One MOQT connection that delivers CMCD tracks: a player's, whose catalog names this
+//! collector as the `connectionUri` of a CMCD publish track (MSF-01 §5.2.36), or the
+//! relay's (`relay.rs`), which pushes the tracks players published there. Either way a
+//! track arrives as a PUBLISH; the collector accepts PUBLISH under its namespace prefix,
 //! reads the objects, and refuses every other request.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,37 +45,75 @@ use tokio::sync::{Notify, RwLock};
 use tracing::{debug, info, warn};
 
 use crate::LogThrottle;
-use crate::record::{MAX_PAYLOAD_BYTES, Origin, RecordRow, parse_payload};
+use crate::record::{MAX_PAYLOAD_BYTES, Origin, RecordRow, Target, parse_payload};
 use crate::sink::Sink;
 
 /// How long a data stream waits for the PUBLISH that gives its track alias a name. The
 /// PUBLISH travels on another stream, so the objects may arrive first.
 const ALIAS_WAIT: Duration = Duration::from_millis(500);
 
+/// How long a track stays known after its request stream ends: a relay sends PUBLISH_DONE
+/// without waiting for the data streams still in flight, so objects may arrive after it.
+const TRACK_LINGER: Duration = Duration::from_secs(5);
+
 static OVERSIZED: LogThrottle = LogThrottle::new();
 static NOT_JSON: LogThrottle = LogThrottle::new();
 static REJECTED: LogThrottle = LogThrottle::new();
+
+/// How many publications one connection may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicationLimit {
+  /// PUBLISH requests accepted over the connection's lifetime: a player publishes a few
+  /// tracks, so more is abuse.
+  Lifetime(usize),
+  /// Publications not yet ended: a relay connection lives as long as the relay and
+  /// carries every viewer's track, one after another.
+  Open(usize),
+}
 
 /// What every session shares.
 pub struct Collector {
   /// Only tracks under this namespace prefix are accepted.
   pub prefix: Tuple,
-  /// PUBLISH requests accepted per connection, over its lifetime.
+  /// PUBLISH requests accepted per player connection, over its lifetime.
   pub max_publications: usize,
   pub sink: Sink,
 }
 
-/// A track a player publishes on this connection.
+/// A player's CMCD track on this connection, published by the player or pushed by the relay.
 #[derive(Debug)]
 struct Track {
   namespace: String,
   player: String,
+  target: Target,
+  /// Its request stream has ended: the track lingers for late objects, but its alias is
+  /// free for the next PUBLISH.
+  ended: AtomicBool,
+}
+
+impl Track {
+  fn new(namespace: String, player: String, target: Target) -> Self {
+    Self {
+      namespace,
+      player,
+      target,
+      ended: AtomicBool::new(false),
+    }
+  }
+
+  fn is_open(&self) -> bool {
+    !self.ended.load(Ordering::Relaxed)
+  }
 }
 
 /// The tracks of one connection by their track alias.
-#[derive(Default)]
 struct Publications {
+  /// The route of every track on this connection.
+  target: Target,
+  limit: PublicationLimit,
   tracks: Mutex<HashMap<u64, Arc<Track>>>,
+  /// PUBLISH requests accepted so far, released ones included.
+  accepted_total: AtomicUsize,
   /// Wakes data streams waiting for an alias.
   added: Notify,
 }
@@ -114,30 +154,64 @@ fn judge(
 }
 
 impl Publications {
+  fn new(target: Target, limit: PublicationLimit) -> Self {
+    Self {
+      target,
+      limit,
+      tracks: Mutex::default(),
+      accepted_total: AtomicUsize::new(0),
+      added: Notify::new(),
+    }
+  }
+
   /// Judges `publish` and, if it is accepted, registers its track under its alias.
   fn admit(&self, publish: &Publish, collector: &Collector) -> Verdict {
     let mut tracks = self.tracks.lock().unwrap();
+    let (counted, max) = match self.limit {
+      PublicationLimit::Lifetime(max) => (self.accepted_total.load(Ordering::Relaxed), max),
+      PublicationLimit::Open(max) => (tracks.values().filter(|t| t.is_open()).count(), max),
+    };
     let verdict = judge(
       &publish.track_namespace,
       &collector.prefix,
-      tracks.len(),
-      collector.max_publications,
-      tracks.contains_key(&publish.track_alias),
+      counted,
+      max,
+      tracks
+        .get(&publish.track_alias)
+        .is_some_and(|track| track.is_open()),
     );
     if verdict == Verdict::Accept {
-      let track = Track {
-        namespace: publish
+      self.accepted_total.fetch_add(1, Ordering::Relaxed);
+      let track = Track::new(
+        publish
           .track_namespace
           .to_utf8_path()
           .trim_start_matches('/')
           .to_string(),
-        player: String::from_utf8_lossy(publish.track_name.as_bytes()).into_owned(),
-      };
+        String::from_utf8_lossy(publish.track_name.as_bytes()).into_owned(),
+        self.target,
+      );
       tracks.insert(publish.track_alias, Arc::new(track));
       drop(tracks);
       self.added.notify_waiters();
     }
     verdict
+  }
+
+  /// Marks the track of `alias` ended: its alias is free from now on. Returns the track,
+  /// to [`release`](Self::release) once its late objects have had time to arrive.
+  fn end(&self, alias: u64) -> Option<Arc<Track>> {
+    let track = self.get(alias)?;
+    track.ended.store(true, Ordering::Relaxed);
+    Some(track)
+  }
+
+  /// Forgets `track`, unless a new PUBLISH has taken its alias since it ended.
+  fn release(&self, alias: u64, track: &Arc<Track>) {
+    let mut tracks = self.tracks.lock().unwrap();
+    if tracks.get(&alias).is_some_and(|t| Arc::ptr_eq(t, track)) {
+      tracks.remove(&alias);
+    }
   }
 
   fn get(&self, alias: u64) -> Option<Arc<Track>> {
@@ -160,7 +234,7 @@ impl Publications {
   }
 }
 
-/// Serves one connection until it closes.
+/// Serves one player connection until it closes.
 pub async fn serve(connection: TransportConnection, collector: Arc<Collector>) {
   let remote = connection.remote_address();
   let control = match setup(&connection).await {
@@ -173,8 +247,20 @@ pub async fn serve(connection: TransportConnection, collector: Arc<Collector>) {
   };
   info!(%remote, transport = %connection.kind(), "player connected");
   tokio::spawn(read_control(control));
+  let limit = PublicationLimit::Lifetime(collector.max_publications);
+  serve_publications(&connection, collector, Target::Collector, limit).await;
+  info!(%remote, "player disconnected");
+}
 
-  let publications = Arc::new(Publications::default());
+/// Accepts the PUBLISH requests and reads the objects of a set-up connection until it
+/// closes. `target` is the route of every track on it.
+pub async fn serve_publications(
+  connection: &TransportConnection,
+  collector: Arc<Collector>,
+  target: Target,
+  limit: PublicationLimit,
+) {
+  let publications = Arc::new(Publications::new(target, limit));
   loop {
     tokio::select! {
       stream = connection.accept_bi() => match stream {
@@ -201,7 +287,6 @@ pub async fn serve(connection: TransportConnection, collector: Arc<Collector>) {
       },
     }
   }
-  info!(%remote, "player disconnected");
 }
 
 /// Exchanges SETUP on the control streams, a pair of unidirectional streams.
@@ -225,9 +310,9 @@ async fn setup(connection: &TransportConnection) -> Result<ControlStreamHandler,
   Ok(control)
 }
 
-/// Reads the control stream until the player closes it. Nothing the player may send
-/// there needs an answer from a collector.
-async fn read_control(mut control: ControlStreamHandler) {
+/// Reads the control stream until the peer closes it. Nothing a player or a relay may
+/// send there needs an answer from a collector.
+pub async fn read_control(mut control: ControlStreamHandler) {
   while let Ok(message) = control.next_message().await {
     debug!(message = ?message.get_type(), "control message ignored");
   }
@@ -295,6 +380,16 @@ async fn handle_request(
   }
   info!(namespace, alias, "CMCD publication accepted");
 
+  serve_publication(&mut stream, namespace, alias).await;
+  if let Some(track) = publications.end(alias) {
+    tokio::time::sleep(TRACK_LINGER).await;
+    publications.release(alias, &track);
+  }
+}
+
+/// Answers an accepted PUBLISH, then reads its request stream until the publisher
+/// closes it after PUBLISH_DONE.
+async fn serve_publication(stream: &mut ControlStreamHandler, namespace: &str, alias: u64) {
   // Forward = 1, or the player would send nothing.
   let ok = RequestOk::new(vec![
     MessageParameter::new_forward(true),
@@ -441,6 +536,7 @@ fn ingest(sink: &Sink, track: &Track, group: u64, payload: Option<&[u8]>) {
     namespace: namespace.clone(),
     player: player.clone(),
     group,
+    target: track.target,
   };
   for record in &parsed.records {
     debug!(namespace, player, group, ts = record.t, "CMCD record");
@@ -451,6 +547,7 @@ fn ingest(sink: &Sink, track: &Track, group: u64, payload: Option<&[u8]>) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use moqtail::model::common::tuple::TupleField;
 
   fn judge_for(namespace: &str, accepted: usize, alias_in_use: bool) -> Verdict {
     judge(
@@ -497,9 +594,87 @@ mod tests {
     );
   }
 
+  fn collector() -> Collector {
+    let (sink, _rows) = Sink::new(1);
+    Collector {
+      prefix: Tuple::from_utf8_path("cmcd"),
+      max_publications: 2,
+      sink,
+    }
+  }
+
+  fn publish(alias: u64) -> Publish {
+    Publish::new(
+      alias,
+      Tuple::from_utf8_path("cmcd/a"),
+      TupleField::from_utf8(&format!("player-{alias}")),
+      alias,
+      vec![],
+      vec![],
+    )
+  }
+
+  fn is_refused(verdict: Verdict) -> bool {
+    matches!(verdict, Verdict::Refuse(RequestErrorCode::ExcessiveLoad, _))
+  }
+
+  #[test]
+  fn an_open_limit_counts_the_publications_not_yet_released() {
+    let collector = collector();
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
+    assert_eq!(publications.admit(&publish(2), &collector), Verdict::Accept);
+    assert!(is_refused(publications.admit(&publish(3), &collector)));
+    let track = publications.end(1).unwrap();
+    publications.release(1, &track);
+    assert_eq!(publications.admit(&publish(3), &collector), Verdict::Accept);
+  }
+
+  #[test]
+  fn a_lifetime_limit_counts_released_publications_too() {
+    let collector = collector();
+    let publications = Publications::new(Target::Collector, PublicationLimit::Lifetime(2));
+    publications.admit(&publish(1), &collector);
+    publications.admit(&publish(2), &collector);
+    let track = publications.end(1).unwrap();
+    publications.release(1, &track);
+    assert!(is_refused(publications.admit(&publish(3), &collector)));
+  }
+
+  #[test]
+  fn a_released_alias_can_be_used_again() {
+    let collector = collector();
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    publications.admit(&publish(1), &collector);
+    let track = publications.end(1).unwrap();
+    publications.release(1, &track);
+    assert!(publications.get(1).is_none());
+    assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
+    assert_eq!(
+      publications.admit(&publish(1), &collector),
+      Verdict::Close(TerminationCode::DuplicateTrackAlias)
+    );
+  }
+
+  #[test]
+  fn an_ended_publication_frees_its_alias_while_it_lingers() {
+    let collector = collector();
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    publications.admit(&publish(1), &collector);
+    let ended = publications.end(1).unwrap();
+    // The relay pushes the track again under the same alias before the linger is over.
+    assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
+    // The first publication's linger ends: the second keeps the alias.
+    publications.release(1, &ended);
+    assert!(publications.get(1).is_some());
+  }
+
   #[tokio::test]
   async fn a_data_stream_waits_for_its_publish() {
-    let publications = Arc::new(Publications::default());
+    let publications = Arc::new(Publications::new(
+      Target::Collector,
+      PublicationLimit::Open(2),
+    ));
     let waiting = {
       let publications = publications.clone();
       tokio::spawn(async move { publications.resolve(7).await })
@@ -507,10 +682,11 @@ mod tests {
     tokio::time::sleep(Duration::from_millis(50)).await;
     publications.tracks.lock().unwrap().insert(
       7,
-      Arc::new(Track {
-        namespace: "cmcd/a".to_string(),
-        player: "p".to_string(),
-      }),
+      Arc::new(Track::new(
+        "cmcd/a".to_string(),
+        "p".to_string(),
+        Target::Collector,
+      )),
     );
     publications.added.notify_waiters();
     assert_eq!(waiting.await.unwrap().unwrap().player, "p");
@@ -518,17 +694,14 @@ mod tests {
 
   #[tokio::test]
   async fn gives_up_on_an_alias_no_publish_names() {
-    let publications = Publications::default();
+    let publications = Publications::new(Target::Collector, PublicationLimit::Open(2));
     assert!(publications.resolve(7).await.is_none());
   }
 
   #[tokio::test]
   async fn queues_the_records_of_an_object() {
     let (sink, mut rows) = Sink::new(8);
-    let track = Track {
-      namespace: "cmcd/a".to_string(),
-      player: "p".to_string(),
-    };
+    let track = Track::new("cmcd/a".to_string(), "p".to_string(), Target::Relay);
     let payload = br#"[{"t":1,"data":{"v":2,"e":"t"}},{"t":2,"data":{"v":1}}]"#;
     ingest(&sink, &track, 3, Some(payload));
     ingest(&sink, &track, 4, Some(b"not json"));
@@ -536,6 +709,7 @@ mod tests {
     ingest(&sink, &track, 6, None);
     let row = rows.try_recv().unwrap();
     assert_eq!((row.group_id, row.ts, row.player.as_str()), (3, 1, "p"));
+    assert_eq!(row.target, "relay");
     assert!(rows.try_recv().is_err());
   }
 }

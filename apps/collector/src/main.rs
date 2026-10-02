@@ -14,6 +14,7 @@
 
 mod config;
 mod record;
+mod relay;
 mod session;
 mod sink;
 
@@ -26,7 +27,7 @@ use clap::Parser;
 use moqtail::model::control::constant::SUPPORTED_VERSIONS;
 use moqtail::transport::connection::TransportConnection;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 use wtransport::endpoint::{IncomingSessionFuture, SessionRequest};
@@ -103,14 +104,28 @@ async fn main() -> Result<()> {
     max_publications: cli.max_publications as usize,
     sink,
   });
+  let (stop_relay, relay_stop) = watch::channel(());
+  let relay = cli.relay_url.clone().map(|url| {
+    tokio::spawn(relay::run(
+      url,
+      collector.clone(),
+      cli.relay_max_publications as usize,
+      relay_stop,
+    ))
+  });
   let connections = Arc::new(Semaphore::new(cli.max_connections));
   let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
   info!(
-    "{} listening on UDP port {} (WebTransport https://, raw QUIC moqt://), namespace prefix {}, storing in {}",
+    "{} listening on UDP port {} (WebTransport https://, raw QUIC moqt://), namespace prefix {}, storing in {}{}",
     env!("CMCD_COLLECTOR_VERSION"),
     cli.port,
     cli.namespace_prefix.to_utf8_path(),
     cli.clickhouse_url,
+    cli
+      .relay_url
+      .as_ref()
+      .map(|url| format!(", subscribing to relay {url}"))
+      .unwrap_or_default(),
   );
 
   loop {
@@ -137,6 +152,10 @@ async fn main() -> Result<()> {
 
   info!("shutting down");
   endpoint.close(0u32.into(), b"collector shutting down");
+  let _ = stop_relay.send(());
+  if let Some(relay) = relay {
+    let _ = relay.await;
+  }
   let _ = stop_writer.send(());
   match tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, writer).await {
     Ok(Ok(())) => {}

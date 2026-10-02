@@ -49,9 +49,72 @@ pub struct Cli {
   /// Connections served at once; more are refused
   #[arg(long, default_value_t = 10_000)]
   pub max_connections: usize,
-  /// PUBLISH requests accepted per connection
+  /// PUBLISH requests accepted per player connection
   #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u64).range(1..=1024))]
   pub max_publications: u64,
+  /// Relay to subscribe to (`moqt://host[:port]`): the CMCD tracks players publish there
+  /// are stored too, as target `relay`. Without it, only players that connect here are
+  /// stored
+  #[arg(long, value_parser = parse_relay_url)]
+  pub relay_url: Option<RelayUrl>,
+  /// CMCD tracks the relay may push at once; each holds a request stream
+  #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u64).range(1..=65536))]
+  pub relay_max_publications: u64,
+}
+
+/// A relay reached over raw QUIC, `moqt://host[:port][/path]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayUrl {
+  /// The host name or IP address, without the brackets of an IPv6 address.
+  pub host: String,
+  pub port: u16,
+  /// Path and query, sent in CLIENT_SETUP's PATH option; empty when the URL has none.
+  pub path: String,
+}
+
+impl RelayUrl {
+  /// `host:port`, as CLIENT_SETUP's AUTHORITY option carries it.
+  pub fn authority(&self) -> String {
+    if self.host.contains(':') {
+      format!("[{}]:{}", self.host, self.port)
+    } else {
+      format!("{}:{}", self.host, self.port)
+    }
+  }
+}
+
+impl std::fmt::Display for RelayUrl {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "moqt://{}{}", self.authority(), self.path)
+  }
+}
+
+/// Parses `moqt://host[:port][/path]`. The collector dials raw QUIC only: a relay serves
+/// it on the same port as WebTransport.
+fn parse_relay_url(value: &str) -> Result<RelayUrl, String> {
+  let rest = value
+    .strip_prefix("moqt://")
+    .ok_or("must start with moqt://")?;
+  if rest.contains('#') {
+    return Err("must not have a fragment".to_string());
+  }
+  let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+  let (host, port) = match authority.rsplit_once(':') {
+    Some((host, port)) if !port.contains(']') => {
+      let port = port.parse().map_err(|_| format!("invalid port {port:?}"))?;
+      (host, port)
+    }
+    _ => (authority, 443),
+  };
+  let host = host.trim_start_matches('[').trim_end_matches(']');
+  if host.is_empty() {
+    return Err("must name a host".to_string());
+  }
+  Ok(RelayUrl {
+    host: host.to_string(),
+    port,
+    path: path.to_string(),
+  })
 }
 
 /// A namespace prefix must name at least one field: an empty one (`""`, `"/"`) would
@@ -116,5 +179,64 @@ mod tests {
     }
     let cli = Cli::try_parse_from(["cmcd-collector"]).unwrap();
     assert_eq!(cli.namespace_prefix, Tuple::from_utf8_path("cmcd"));
+  }
+
+  fn relay(url: &str) -> Result<RelayUrl, String> {
+    parse_relay_url(url)
+  }
+
+  #[test]
+  fn parses_a_relay_url() {
+    let url = relay("moqt://localhost:4433").unwrap();
+    assert_eq!(
+      (url.host.as_str(), url.port, url.path.as_str()),
+      ("localhost", 4433, "")
+    );
+    assert_eq!(url.authority(), "localhost:4433");
+    assert_eq!(url.to_string(), "moqt://localhost:4433");
+  }
+
+  #[test]
+  fn a_relay_url_defaults_to_port_443_and_keeps_its_path() {
+    let url = relay("moqt://relay.example/live?x=1").unwrap();
+    assert_eq!(
+      (url.host.as_str(), url.port, url.path.as_str()),
+      ("relay.example", 443, "/live?x=1")
+    );
+  }
+
+  #[test]
+  fn a_relay_url_may_name_an_ipv6_host() {
+    let url = relay("moqt://[::1]:4433").unwrap();
+    assert_eq!((url.host.as_str(), url.port), ("::1", 4433));
+    assert_eq!(url.authority(), "[::1]:4433");
+  }
+
+  #[test]
+  fn rejects_relay_urls_it_cannot_dial() {
+    for url in [
+      "https://relay.example",
+      "moqt://",
+      "moqt://relay.example:port",
+      "moqt://relay.example#x",
+    ] {
+      assert!(relay(url).is_err(), "{url:?} must be rejected");
+    }
+  }
+
+  #[test]
+  fn dials_no_relay_unless_asked() {
+    let cli = Cli::try_parse_from(["cmcd-collector"]).unwrap();
+    assert_eq!((cli.relay_url, cli.relay_max_publications), (None, 4096));
+    let cli =
+      Cli::try_parse_from(["cmcd-collector", "--relay-url", "moqt://localhost:4433"]).unwrap();
+    assert_eq!(cli.relay_url.unwrap().port, 4433);
+    for max in ["0", "65537"] {
+      let cli = Cli::try_parse_from(["cmcd-collector", "--relay-max-publications", max]);
+      assert!(
+        cli.is_err(),
+        "--relay-max-publications {max} must be rejected"
+      );
+    }
   }
 }

@@ -321,14 +321,36 @@ pub fn parse_payload(payload: &[u8]) -> Result<ParsedPayload, String> {
   Ok(ParsedPayload { records, rejected })
 }
 
-/// Where a record came from: the track it was published on and the group that carried it.
+/// How a record reached the collector, stored in the `target` column. A viewer reporting to
+/// both targets sends two copies of each report, told apart by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+  /// The player connected to this collector and published its track here.
+  Collector,
+  /// The player published its track on a relay, which pushed it to this collector's
+  /// SUBSCRIBE_TRACKS.
+  Relay,
+}
+
+impl Target {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Target::Collector => "collector",
+      Target::Relay => "relay",
+    }
+  }
+}
+
+/// Where a record came from: the track it was published on, the group that carried it,
+/// and the route it took.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Origin {
-  /// The track namespace as a path, e.g. `cmcd/moqtail/red-fox`.
+  /// The track namespace as a path, e.g. `cmcd/collector/moqtail/red-fox`.
   pub namespace: String,
   /// The track name, which players resolve from `%player-id%`.
   pub player: String,
   pub group: u64,
+  pub target: Target,
 }
 
 /// One row of `cmcd.records` (`schema.sql`). `data` is the record's data, normalized so
@@ -344,6 +366,8 @@ pub struct RecordRow {
   pub namespace: String,
   pub player: String,
   pub group_id: u64,
+  /// [`Target::as_str`] of the route the record took.
+  pub target: &'static str,
   /// `data.sid`, also a column of its own: the table is sorted by it.
   pub sid: String,
   /// The normalized data as JSON, sent as a string into the `JSON` column.
@@ -364,6 +388,7 @@ impl RecordRow {
       namespace: origin.namespace.clone(),
       player: origin.player.clone(),
       group_id: origin.group,
+      target: origin.target.as_str(),
       sid: data
         .get("sid")
         .and_then(Value::as_str)
@@ -610,6 +635,7 @@ mod tests {
       namespace: "cmcd/moqtail/red-fox".to_string(),
       player: "player-1".to_string(),
       group: 7,
+      target: Target::Collector,
     };
     let payload = json!({ "t": 1_756_885_678_361u64, "data": data }).to_string();
     let record = &parse(&payload).records[0];
@@ -628,6 +654,13 @@ mod tests {
       ("cmcd/moqtail/red-fox", "player-1", 7)
     );
     assert_eq!(row.sid, "abc");
+    assert_eq!(row.target, "collector");
+  }
+
+  #[test]
+  fn names_each_target_as_the_schema_does() {
+    assert_eq!(Target::Collector.as_str(), "collector");
+    assert_eq!(Target::Relay.as_str(), "relay");
   }
 
   #[test]

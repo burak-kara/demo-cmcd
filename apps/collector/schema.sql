@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS cmcd.records (
   namespace LowCardinality(String),
   player String COMMENT 'track name, resolved from %player-id%',
   group_id UInt64,
+  target LowCardinality(String) COMMENT 'route: collector (player connected here) or relay (pushed by a relay)',
   sid String COMMENT 'data.sid, a column of its own to sort by',
   data JSON(
     bg Nullable(Bool),
@@ -81,3 +82,6 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(received_at)
 ORDER BY (namespace, sid, received_at)
 TTL toDateTime(received_at) + INTERVAL 30 DAY;
+
+-- Tables created before the target column: every row in them came straight from a player.
+ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS target LowCardinality(String) DEFAULT 'collector' AFTER group_id;

@@ -189,13 +189,14 @@ fn fail(e: &clickhouse::error::Error, unsent: &mut u64) {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::record::{Origin, parse_payload};
+  use crate::record::{Origin, Target, parse_payload};
 
   fn row(group: u64) -> RecordRow {
     let origin = Origin {
       namespace: "cmcd/a".to_string(),
       player: "p".to_string(),
       group,
+      target: Target::Relay,
     };
     let parsed =
       parse_payload(br#"{"t":1,"data":{"v":2,"e":"t","bl":"(4100;v 900;a)","ltc":812}}"#).unwrap();
@@ -210,11 +211,17 @@ mod tests {
   #[test]
   fn splits_the_schema_into_its_statements() {
     let statements = schema_statements();
-    assert_eq!(statements.len(), 2);
+    assert_eq!(statements.len(), 3);
     assert_eq!(statements[0], "CREATE DATABASE IF NOT EXISTS cmcd");
     assert!(statements[1].starts_with("CREATE TABLE IF NOT EXISTS cmcd.records ("));
     assert!(statements[1].contains("data JSON("));
     assert!(statements[1].ends_with("INTERVAL 30 DAY"));
+    // Tables created before the target column get it, older rows read `collector`.
+    assert_eq!(
+      statements[2],
+      "ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS target LowCardinality(String) \
+       DEFAULT 'collector' AFTER group_id"
+    );
     // `Client::query` binds `?`, so the schema must not contain one.
     assert!(!SCHEMA.contains('?'));
   }
@@ -260,10 +267,10 @@ mod tests {
     writer.await.unwrap();
 
     // Keys are typed sub-columns of `data`, and the shorthand columns read from them.
-    type Stored = (u64, i64, Option<i64>, Option<i64>, Option<i64>);
+    type Stored = (u64, String, i64, Option<i64>, Option<i64>, Option<i64>);
     let stored: Vec<Stored> = client
       .query(
-        "SELECT group_id, data.bl['a'], data.ltc, bl, msd FROM records \
+        "SELECT group_id, target, data.bl['a'], data.ltc, bl, msd FROM records \
          WHERE player = ? ORDER BY group_id",
       )
       .bind(&player)
@@ -271,7 +278,7 @@ mod tests {
       .await
       .unwrap();
     let expected: Vec<_> = (0..3)
-      .map(|g| (g, 900, Some(812), Some(4100), None))
+      .map(|g| (g, "relay".to_string(), 900, Some(812), Some(4100), None))
       .collect();
     assert_eq!(stored, expected);
   }
