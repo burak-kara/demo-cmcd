@@ -23,8 +23,8 @@
 //   APP_URL      default http://localhost:5173/
 //   GRAFANA_URL  default http://localhost:3000/d/cmcd
 //
-// Window 1 opens on the Publish tab. Pick the sources and click Go Live: the script then opens the
-// watch tabs on the Watch URL, in split views [publish | watch 1], [watch 2 | watch 3], …, and
+// Window 1 opens on the Publish tab. Pick the sources and click Go Live: 5 s later the script opens
+// the watch tabs on the Watch URL, in split views [publish | watch 1], [watch 2 | watch 3], …, and
 // clicks Connect in each. Window 2 shows the dashboard. The dashboard window takes the top 70% of
 // the screen, window 1 the bottom 90%, in front. Close Chrome or press Ctrl-C to quit; the
 // temporary profile is removed.
@@ -43,6 +43,8 @@ if (!Number.isInteger(TABS) || TABS < 2)
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary'
 const APP_URL = process.env.APP_URL ?? 'http://localhost:5173/'
 const GRAFANA_URL = process.env.GRAFANA_URL ?? 'http://localhost:3000/d/cmcd'
+// From Go Live to opening the watch tabs.
+const WATCH_DELAY_MS = 5000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 await fetch(APP_URL).catch(() => {
   throw new Error(`nothing answers on ${APP_URL}: start the stack (README.md "Run it") or set APP_URL`)
@@ -176,7 +178,8 @@ try {
     publish,
     `document.querySelector('button[title="Copy watch URL"]')?.parentElement.previousElementSibling.textContent`,
   )
-  console.log(`Live; opening ${TABS - 1} watch tabs on ${watchUrl}`)
+  console.log(`Live; opening ${TABS - 1} watch tabs on ${watchUrl} in ${WATCH_DELAY_MS / 1000} s`)
+  await sleep(WATCH_DELAY_MS)
 
   // Inside the extension: tabs after the Publish tab, each second one split with the tab before it.
   // Chrome 154 has splitViewId but ignores splitWithTabId: check that the Publish tab got split.

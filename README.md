@@ -78,7 +78,7 @@ Then, in Chrome:
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
-Or let `node dev/manual/open-tabs.mjs [tabs]` open these in a throwaway Chrome Canary: the Publish tab, and once you go live, `tabs - 1` watch tabs on the Watch URL (`tabs` defaults to 4), two per split view, each connected; the dashboard opens in a second window at the top of the screen, behind them. Its header lists the options.
+Or let `node dev/manual/open-tabs.mjs [tabs]` open these in a throwaway Chrome Canary: the Publish tab, and 5 s after you go live, `tabs - 1` watch tabs on the Watch URL (`tabs` defaults to 4), two per split view, each connected; the dashboard opens in a second window at the top of the screen, behind them. Its header lists the options.
 
 The script runs `/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary` (macOS). On another system or install location, point `CHROME` at a Chrome 155+ binary, e.g. `CHROME=google-chrome-canary` on Linux; older Chrome opens the tabs without split views.
 

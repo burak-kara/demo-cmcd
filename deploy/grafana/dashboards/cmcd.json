@@ -5,7 +5,7 @@
   "timezone": "browser",
   "refresh": "5s",
   "time": {
-    "from": "now-15m",
+    "from": "now-2m",
     "to": "now"
   },
   "schemaVersion": 41,
