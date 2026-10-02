@@ -24,8 +24,8 @@
 //   GRAFANA_URL  default http://localhost:3000/d/cmcd
 //
 // Window 1 opens on the Publish tab. Pick the sources and click Go Live: the script then opens the
-// watch tabs on the Watch URL, in split views [publish | watch 1], [watch 2 | watch 3], …; click
-// Connect in each. Window 2 shows the dashboard. The dashboard window takes the top 70% of
+// watch tabs on the Watch URL, in split views [publish | watch 1], [watch 2 | watch 3], …, and
+// clicks Connect in each. Window 2 shows the dashboard. The dashboard window takes the top 70% of
 // the screen, window 1 the bottom 90%, in front. Close Chrome or press Ctrl-C to quit; the
 // temporary profile is removed.
 //
@@ -121,15 +121,21 @@ const target = async (match) => {
     await sleep(250)
   }
 }
-const poll = async ({ evaluate }, expression) => {
-  for (;;) {
+// The first truthy value of expression, or null after timeoutMs.
+const poll = async ({ evaluate }, expression, timeoutMs = Infinity) => {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
     const value = await evaluate(expression).catch(() => null)
     if (value) return value
-    await sleep(500)
   }
+  return null
 }
 const button = (text) =>
   `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)})`
+// A real click: el.click() carries no user activation, which playback needs.
+const click = async ({ sessionId }, [x, y]) => {
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId)
+}
 
 // On a failure, Chrome closes and the exit handler removes the profile.
 try {
@@ -149,7 +155,7 @@ try {
     `({ left: screen.availLeft, top: screen.availTop, width: screen.availWidth, height: screen.availHeight })`,
   )
   for (const [targetId, top, height] of [
-    [dashboardTarget, 0, 0.7],
+    [dashboardTarget, 0, 0.9],
     [publishTarget, 0.1, 0.9],
   ]) {
     const { windowId } = await send('Browser.getWindowForTarget', { targetId })
@@ -186,7 +192,30 @@ try {
     return ((await chrome.tabs.get(publish.id)).splitViewId ?? -1) !== -1
   })()`)
   if (!split) console.warn('This Chrome has no split view (Chrome 155+): the tabs are not paired.')
-  console.log('Click Connect in each watch tab. Close Chrome or press Ctrl-C to quit.')
+
+  // Each watch tab in front while it connects: Chrome defers media in a tab never shown.
+  let watchTabs = []
+  while (watchTabs.length < TABS - 1) {
+    await sleep(250)
+    watchTabs = (await send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page' && t.url === watchUrl)
+  }
+  for (const [i, { targetId }] of watchTabs.entries()) {
+    const watch = await attach(targetId)
+    await send('Page.bringToFront', {}, watch.sessionId)
+    const center = await poll(
+      watch,
+      `(b => { if (!b || b.disabled) return null; const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })(${button('Connect')})`,
+      20000,
+    )
+    if (center) await click(watch, center)
+    const playing =
+      center &&
+      (await poll(watch, `(v => v && !v.paused && v.currentTime > 0)(document.querySelector('video'))`, 20000))
+    const status = !center ? 'no Connect button after 20 s' : playing ? 'playing' : 'not playing after 20 s'
+    console.log(`watch ${i + 1}/${TABS - 1}: ${status}`)
+  }
+  await send('Page.bringToFront', {}, publish.sessionId)
+  console.log('Close Chrome or press Ctrl-C to quit.')
 } catch (err) {
   console.error(err.message)
   process.exitCode = 1
