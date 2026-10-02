@@ -35,6 +35,8 @@ export const fakeSessions: FakeCmcdSession[] = [];
 export class FakeCmcdSession {
   /** When set, the next construction throws this error instead. */
   static failNext: Error | null = null;
+  /** While set, every `stop` waits for it (the last reports and PUBLISH_DONE in flight). */
+  static holdStop: Promise<void> | null = null;
 
   readonly reports: FakeReport[] = [];
   stopped = 0;
@@ -49,7 +51,7 @@ export class FakeCmcdSession {
     this.targets = options.tracks.map(t => ({
       namespace: t.namespace ?? options.catalogNamespace,
       name: t.name,
-      url: t.connectionUri ?? options.relayUrl,
+      url: t.connectionUri ?? options.relay.url,
       publishing: false,
       reports: 0,
       groups: 0,
@@ -69,6 +71,7 @@ export class FakeCmcdSession {
 
   async stop(): Promise<void> {
     this.stopped++;
+    if (FakeCmcdSession.holdStop) await FakeCmcdSession.holdStop;
   }
 
   /** Simulates every target's PUBLISH being accepted. */

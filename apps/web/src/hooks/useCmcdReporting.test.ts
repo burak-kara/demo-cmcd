@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { CMSFCatalog } from 'moqtail';
-import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
+import { cmcdPublishTrack, type CmcdPublisher, type CmcdRelay } from '@demo-cmcd/cmcd';
 import type { CMSFPublishTrack } from '@demo-cmcd/msf';
 import { renderHook } from '@/test/render-hook';
 import { FakeCmcdSession, fakeSessions } from '@/test/fake-cmcd-session';
@@ -30,7 +30,12 @@ vi.mock('@demo-cmcd/cmcd', async importOriginal => ({
 }));
 
 const NAMESPACE = 'moqtail/testsrc';
-const RELAY = 'moqt://relay.test';
+/** The connection that delivered the catalog, as usePlayback hands it over. */
+const RELAY: CmcdRelay = {
+  url: 'moqt://relay.test',
+  client: {} as CmcdPublisher,
+  closed: new Promise(() => {}),
+};
 const CMCD_TRACK = cmcdPublishTrack(NAMESPACE, ['video']);
 
 function catalogPayload(publishTracks?: CMSFPublishTrack[]): Uint8Array {
@@ -45,14 +50,14 @@ function catalogPayload(publishTracks?: CMSFPublishTrack[]): Uint8Array {
 const catalogOf = (payload: Uint8Array) => CMSFCatalog.from(payload.slice().buffer);
 
 function setup() {
-  const hook = renderHook(() => useCmcdReporting(RELAY, NAMESPACE));
+  const hook = renderHook(() => useCmcdReporting(NAMESPACE));
   const video = document.createElement('video');
   /** begin + start with a catalog that lists `CMCD_TRACK`; returns the new session. */
   const connect = (): FakeCmcdSession => {
     const payload = catalogPayload([CMCD_TRACK]);
     act(() => {
       hook.current().begin(video);
-      hook.current().start(catalogOf(payload), payload);
+      hook.current().start(catalogOf(payload), payload, RELAY);
     });
     return fakeSessions[fakeSessions.length - 1]!;
   };
@@ -73,7 +78,7 @@ describe('useCmcdReporting', () => {
 
     expect(fakeSessions).toHaveLength(1);
     expect(session.options.tracks).toEqual([CMCD_TRACK]);
-    expect(session.options.relayUrl).toBe(RELAY);
+    expect(session.options.relay).toBe(RELAY);
     expect(session.options.catalogNamespace).toBe(NAMESPACE);
     expect(hook.current().targets).toEqual(session.targets);
     expect(session.reports[0]?.event).toBe('ps');
@@ -84,8 +89,8 @@ describe('useCmcdReporting', () => {
     const payload = catalogPayload();
     act(() => {
       hook.current().begin(video);
-      hook.current().start(catalogOf(payload), payload);
-      hook.current().start(catalogOf(payload), null);
+      hook.current().start(catalogOf(payload), payload, RELAY);
+      hook.current().start(catalogOf(payload), null, RELAY);
     });
 
     expect(fakeSessions).toHaveLength(0);
@@ -98,7 +103,7 @@ describe('useCmcdReporting', () => {
     const payload = catalogPayload();
     act(() => {
       hook.current().begin(video);
-      hook.current().start(catalogOf(payload), payload);
+      hook.current().start(catalogOf(payload), payload, RELAY);
     });
 
     expect(fakeSessions).toHaveLength(1);
@@ -167,7 +172,7 @@ describe('useCmcdReporting', () => {
   it('does not report before begin', () => {
     const { hook } = setup();
     const payload = catalogPayload([CMCD_TRACK]);
-    act(() => hook.current().start(catalogOf(payload), payload));
+    act(() => hook.current().start(catalogOf(payload), payload, RELAY));
 
     expect(fakeSessions).toHaveLength(0);
   });

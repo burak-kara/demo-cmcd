@@ -16,7 +16,6 @@
 
 import {
   CMSFCatalog,
-  FetchObject,
   FetchType,
   FilterType,
   FullTrackName,
@@ -26,7 +25,6 @@ import {
   MOQtailClient,
   MoqtObject,
   RequestError,
-  SubgroupObject,
   Tuple,
 } from 'moqtail'
 import { appendSegment } from './append'
@@ -48,17 +46,21 @@ interface SubscribeOptions {
   priority?: number
 }
 
+/** The part of the relay session a player uses: it never connects or disconnects it. */
+export type PlayerClient = Pick<MOQtailClient, 'subscribe' | 'unsubscribe' | 'fetch'>
+
 export interface PlayerOptions {
-  /** The URL of the relay to connect to. `moqt://` or `https://`. */
-  relayUrl: string
+  /**
+   * The relay session to play from ({@link connectRelay}), shared with the CMCD reports and
+   * the players of later track switches; its owner disconnects it.
+   */
+  client: PlayerClient
   /** The namespace to use for this session. */
   namespace: Tuple
   /** Whether to receive the catalog via SUBSCRIBE message. */
   receiveCatalogViaSubscribe?: boolean
   /** Catalog location (default: group 0, object 1) */
   catalogLocation?: [Location, Location]
-  /** Called with the payload size of every object received on a data stream. */
-  onBytesReceived?: (bytes: number) => void
   /** Called after each media object is appended to its SourceBuffer. */
   onMediaAppended?: (info: MediaAppendInfo) => void
   /** Called when a media stream ends with an error (a failed append included); playback of that track stops. */
@@ -73,10 +75,9 @@ export interface MediaAppendInfo {
   locTimestampMs?: number
 }
 
-const DefaultOptions: Required<Omit<PlayerOptions, 'relayUrl' | 'namespace'>> = {
+const DefaultOptions: Required<Omit<PlayerOptions, 'client' | 'namespace'>> = {
   receiveCatalogViaSubscribe: false,
   catalogLocation: [new Location(0n, 0n), new Location(0n, 1n)],
-  onBytesReceived: () => {},
   onMediaAppended: () => {},
   onStreamError: () => {},
 }
@@ -84,7 +85,11 @@ const DefaultOptions: Required<Omit<PlayerOptions, 'relayUrl' | 'namespace'>> = 
 export class Player {
   #catalog: CMSFCatalog | null = null
   #catalogPayload: Uint8Array | null = null
-  #client: MOQtailClient | null = null
+  readonly #client: PlayerClient
+  /** Set at once by {@link dispose}: work still in flight stops instead of resuming. */
+  #disposed = false
+  /** The catalog stream being read, so that dispose can end the read. */
+  #catalogReader: ReadableStreamDefaultReader<MoqtObject> | null = null
 
   #element: HTMLVideoElement | null = null
   #mse: MediaSource | undefined
@@ -94,6 +99,7 @@ export class Player {
 
   constructor(options: PlayerOptions) {
     this.#options = { ...DefaultOptions, ...options }
+    this.#client = options.client
   }
 
   get catalog(): CMSFCatalog | null {
@@ -109,26 +115,9 @@ export class Player {
     // If we already received the catalog, skip initialization
     if (this.#catalog) return this.#catalog
 
-    logger.log('player', `Connecting to relay: ${this.#options.relayUrl}`)
-    try {
-      this.#client = await MOQtailClient.new({
-        url: this.#options.relayUrl,
-        callbacks: {
-          onMessageSent: (msg) => logger.debug('player', `control →relay: ${msg.constructor.name}`),
-          onMessageReceived: (msg) => logger.debug('player', `control ←relay: ${msg.constructor.name}`),
-        },
-      })
-      logger.log('player', 'Connected to relay')
-      this.#client.onDataReceived = (data) => {
-        if ((data instanceof SubgroupObject || data instanceof FetchObject) && data.payload) {
-          this.#options.onBytesReceived(data.payload.byteLength)
-        }
-      }
-    } catch (error) {
-      logger.error('player', 'Failed to connect to relay', errorMessage(error))
-      throw error
-    }
-
+    // Each player reads the catalog afresh. On a track switch the wait (the publisher sends it
+    // every second) also spaces the previous player's unsubscribes from this player's
+    // subscribes, which the relay refuses while a subscription to the track is still open.
     logger.log('player', 'Retrieving catalog...')
     try {
       this.#catalog = await this.#retrieveCatalog()
@@ -141,9 +130,13 @@ export class Player {
     return this.#catalog
   }
 
+  /** Stops playback and unsubscribes; the relay session stays open for its other users. */
   async dispose() {
+    this.#disposed = true
     // Stop the media pipes first, so their ends are not reported as stream errors
     for (const struct of this.#streams) struct.buffer?.ac.abort()
+    // End a catalog read still waiting for its object
+    void this.#catalogReader?.cancel().catch(() => {})
 
     // Unsubscribe from all active streams
     const results = await Promise.allSettled(this.#streams.map((s) => this.#unsubscribe(s.requestId)))
@@ -151,15 +144,11 @@ export class Player {
       if (result.status === 'rejected') logger.debug('player', 'dispose: unsubscribe failed', result.reason)
     }
 
-    // Close the client connection
-    await this.#client?.disconnect()
-
     if (this.#objectUrl) URL.revokeObjectURL(this.#objectUrl)
 
     // Reset state
     this.#catalog = null
     this.#catalogPayload = null
-    this.#client = null
     this.#element = null
     this.#mse = undefined
     this.#objectUrl = undefined
@@ -199,7 +188,6 @@ export class Player {
   async addMediaTrack(trackName: string) {
     if (!this.#mse) throw new Error('MediaSource not initialized')
     if (!this.#catalog) throw new Error('Catalog not loaded')
-    if (!this.#client) throw new Error('Player not connected: call initialize() first')
 
     logger.log('player', `addMediaTrack: "${trackName}"`)
 
@@ -229,7 +217,6 @@ export class Player {
   }
 
   async startMedia() {
-    if (!this.#client) throw new Error('Player not connected: call initialize() first')
     const element = this.#element
     const mse = this.#mse
     if (!element || !mse) throw new Error('Media element not attached')
@@ -369,8 +356,10 @@ export class Player {
 
       // Pipe to the writable stream
       logger.log('player', `startMedia: piping "${struct.trackName}" stream into WritableStream`)
+      // preventCancel: the subscription ends by unsubscribing, and the session is shared, so
+      // objects still in flight go into a stream nobody reads rather than a cancelled one.
       void struct.source
-        .pipeTo(writable, { signal: ac.signal })
+        .pipeTo(writable, { signal: ac.signal, preventCancel: true })
         .catch((error: unknown) => {
           if (error instanceof DOMException && error.name === 'AbortError') {
             logger.log('player', `[${struct.trackName}] pipeTo aborted`)
@@ -431,8 +420,6 @@ export class Player {
   }
 
   async #retrieveCatalog(): Promise<CMSFCatalog> {
-    if (!this.#client) throw new Error('Player not connected: call initialize() first')
-
     const ns = this.#options.namespace.toUtf8Path()
     const via = this.#options.receiveCatalogViaSubscribe ? 'SUBSCRIBE' : 'FETCH'
     logger.log('player', `retrieveCatalog: ns="${ns}" via=${via}`)
@@ -475,11 +462,13 @@ export class Player {
 
     // Pull the latest catalog object
     const reader = struct.source.getReader()
+    this.#catalogReader = reader
     let payload: Uint8Array | undefined
     let objectsRead = 0
     try {
       while (!payload) {
         const result = await reader.read()
+        if (this.#disposed) throw disposedError()
         if (result.done) {
           logger.error('player', `retrieveCatalog: stream closed after ${objectsRead} object(s) — no catalog data`)
           throw new Error('Catalog stream closed unexpectedly while waiting for data')
@@ -501,6 +490,7 @@ export class Player {
         payload = value.payload
       }
     } finally {
+      this.#catalogReader = null
       reader.releaseLock()
     }
 
@@ -518,8 +508,6 @@ export class Player {
   }
 
   async #subscribe(params: SubscribeOptions): Promise<MOQStreamStruct> {
-    if (!this.#client) throw new Error('Player not connected: call initialize() first')
-
     const ftn = getFullTrackName(this.#options.namespace, params.trackName)
     logger.log('player', `subscribe: "${params.trackName}" ftn="${ftn.toString()}" priority=${params.priority ?? 0}`)
 
@@ -530,6 +518,12 @@ export class Player {
       forward: true,
       priority: params.priority ?? 0,
     })
+    if (this.#disposed) {
+      // Answered after dispose: on a shared session, a subscription left open would refuse
+      // the next player's SUBSCRIBE for this track (DuplicateSubscription).
+      if (!(result instanceof RequestError)) await this.#client.unsubscribe(result.requestId)
+      throw disposedError()
+    }
     if (result instanceof RequestError) {
       logger.error(
         'player',
@@ -551,8 +545,6 @@ export class Player {
   }
 
   async #unsubscribe(requestId: bigint) {
-    if (!this.#client) throw new Error('Player not connected: call initialize() first')
-
     // Find the stream struct
     const struct = this.#streams.find((s) => s.requestId === requestId)
     if (!struct) throw new Error(`No active subscription found for requestId ${requestId}`)
@@ -566,6 +558,10 @@ export class Player {
 
 function getFullTrackName(ns: Tuple, name: string): FullTrackName {
   return FullTrackName.tryNew(ns, new TextEncoder().encode(name))
+}
+
+function disposedError(): Error {
+  return new Error('Player disposed')
 }
 
 function errorMessage(error: unknown): string {

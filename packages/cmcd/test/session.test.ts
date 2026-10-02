@@ -26,7 +26,14 @@ import {
   type MoqtObject,
   type Track,
 } from 'moqtail'
-import { CmcdSession, cmcdPublishTrack, cmcdPublishTracks, type CmcdClient } from '../src/session'
+import {
+  CmcdSession,
+  cmcdPublishTrack,
+  cmcdPublishTracks,
+  type CmcdClient,
+  type CmcdPublisher,
+  type CmcdRelay,
+} from '../src/session'
 
 interface FakeOptions {
   /** Answer PUBLISH with this error instead of accepting it. */
@@ -93,8 +100,17 @@ const cmcdTrack = (overrides: Partial<CMSFPublishTrack> = {}): CMSFPublishTrack 
   name: '%player-id%',
   packaging: 'eventtimeline',
   cmcdConfig: { events: ['ps'], enabledKeys: ['sta'] },
+  connectionUri: 'moqt://collector.test',
   ...overrides,
 })
+
+/** The connection that delivered the catalog; `close` ends it. */
+function relayConnection(client = new FakeClient()) {
+  let close!: (reason: unknown) => void
+  const closed = new Promise<unknown>((resolve) => (close = resolve))
+  const relay: CmcdRelay = { url: 'moqt://relay.test', client: client as unknown as CmcdPublisher, closed }
+  return { client, relay, close }
+}
 
 function session(
   client: FakeClient | (() => Promise<CmcdClient>),
@@ -107,7 +123,7 @@ function session(
   const s = new CmcdSession({
     tracks,
     catalogNamespace: 'moqtail/red-fox',
-    relayUrl: 'moqt://relay.test',
+    relay: relayConnection().relay,
     snapshot: () => {
       if (snapshotError) throw snapshotError
       return { sta: state as 'p' }
@@ -199,7 +215,7 @@ describe('CmcdSession', () => {
       reject: new RequestError(RequestErrorCode.Unauthorized, 0n, new ReasonPhrase('no')),
     })
     const clients: Record<string, () => Promise<CmcdClient>> = {
-      'moqt://relay.test': async () => good as unknown as CmcdClient,
+      'moqt://collector.test': async () => good as unknown as CmcdClient,
       'moqt://rejecting.test': async () => rejecting as unknown as CmcdClient,
       'moqt://down.test': async () => {
         throw new Error('connection refused')
@@ -212,7 +228,7 @@ describe('CmcdSession', () => {
         cmcdTrack({ connectionUri: 'moqt://down.test' }),
       ],
       catalogNamespace: 'moqtail/red-fox',
-      relayUrl: 'moqt://relay.test',
+      relay: relayConnection().relay,
       snapshot: () => ({}),
       connect: (url) => clients[url]!(),
     })
@@ -226,19 +242,18 @@ describe('CmcdSession', () => {
     ])
   })
 
-  it('reports to the relay and to a collector at once, each on its own connection', async () => {
-    const relay = new FakeClient()
+  it('reports on the relay connection it is given and connects to the collector (MSF-01 §5.2.36)', async () => {
+    const { client: relay, relay: connection } = relayConnection()
     const collector = new FakeClient()
-    const clients: Record<string, FakeClient> = { 'moqt://relay.test': relay, 'moqt://collector.test': collector }
     const connected: string[] = []
     const s = new CmcdSession({
       tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://collector.test' }),
       catalogNamespace: 'moqtail/red-fox',
-      relayUrl: 'moqt://relay.test',
+      relay: connection,
       snapshot: () => ({ sta: 'p' }),
       connect: async (url) => {
         connected.push(url)
-        return clients[url] as unknown as CmcdClient
+        return collector as unknown as CmcdClient
       },
     })
     s.report('ps')
@@ -246,7 +261,7 @@ describe('CmcdSession', () => {
     collector.accept()
     await s.ready
     s.report('ps')
-    expect(connected).toEqual(['moqt://relay.test', 'moqt://collector.test'])
+    expect(connected).toEqual(['moqt://collector.test'])
     expect(s.targets.map((t) => [t.url, t.name, t.sid, t.reports, t.publishing])).toEqual([
       ['moqt://relay.test', s.sid, s.sid, 2, true],
       ['moqt://collector.test', s.sid, s.sid, 2, true],
@@ -254,19 +269,55 @@ describe('CmcdSession', () => {
     await vi.waitFor(() => expect(relay.objects.map((o) => o.location.group)).toEqual([0n, 1n]))
     await vi.waitFor(() => expect(collector.objects.map((o) => o.location.group)).toEqual([0n, 1n]))
     await s.stop()
+    expect(relay.log).toEqual(['publishDone 2'])
+    expect(collector.log).toEqual(['publishDone 2', 'disconnect'])
+  })
+
+  it('fails only the relay targets when the relay connection closes', async () => {
+    const { client: relay, relay: connection, close } = relayConnection()
+    const collector = new FakeClient()
+    const s = new CmcdSession({
+      tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://collector.test' }),
+      catalogNamespace: 'moqtail/red-fox',
+      relay: connection,
+      snapshot: () => ({ sta: 'p' }),
+      connect: async () => collector as unknown as CmcdClient,
+    })
+    relay.accept()
+    collector.accept()
+    await s.ready
+    close(new Error('relay went away'))
+    await vi.waitFor(() => expect(s.targets[0]!.error).toBe('relay connection lost: relay went away'))
+    expect(s.targets[1]!.publishing).toBe(true)
+    await s.stop()
+  })
+
+  it('ignores the relay connection closing after stop', async () => {
+    const { client: relay, relay: connection, close } = relayConnection()
+    const s = new CmcdSession({
+      tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true }),
+      catalogNamespace: 'moqtail/red-fox',
+      relay: connection,
+      snapshot: () => ({ sta: 'p' }),
+    })
+    relay.accept()
+    await s.ready
+    await s.stop()
+    close(new Error('disconnected by its owner'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(s.targets[0]!.error).toBeUndefined()
   })
 
   it('numbers and derives starvation per target (CTA-5004-B sn, bs, bsd)', async () => {
-    const relay = new FakeClient()
+    const { client: relay, relay: connection } = relayConnection()
     const collector = new FakeClient()
-    const clients: Record<string, FakeClient> = { 'moqt://relay.test': relay, 'moqt://collector.test': collector }
     let starvations: number[] = []
     const s = new CmcdSession({
       tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://collector.test' }),
       catalogNamespace: 'moqtail/red-fox',
-      relayUrl: 'moqt://relay.test',
+      relay: connection,
       snapshot: () => ({ starvationDurationsMs: starvations }),
-      connect: async (url) => clients[url] as unknown as CmcdClient,
+      connect: async () => collector as unknown as CmcdClient,
     })
     relay.accept()
     collector.accept()
@@ -289,15 +340,14 @@ describe('CmcdSession', () => {
   })
 
   it('keeps reporting to the relay when the collector cannot be reached', async () => {
-    const relay = new FakeClient()
+    const { client: relay, relay: connection } = relayConnection()
     const s = new CmcdSession({
       tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://down.test' }),
       catalogNamespace: 'moqtail/red-fox',
-      relayUrl: 'moqt://relay.test',
+      relay: connection,
       snapshot: () => ({ sta: 'p' }),
-      connect: async (url) => {
-        if (url !== 'moqt://relay.test') throw new Error('connection refused')
-        return relay as unknown as CmcdClient
+      connect: async () => {
+        throw new Error('connection refused')
       },
     })
     relay.accept()
@@ -387,7 +437,7 @@ describe('CmcdSession', () => {
     await s.ready
     client.terminate()
     expect(s.targets[0]!.publishing).toBe(false)
-    expect(s.targets[0]!.error).toMatch(/connection to moqt:\/\/relay.test lost: relay closed/)
+    expect(s.targets[0]!.error).toMatch(/connection to moqt:\/\/collector.test lost: relay closed/)
     // Attempted anyway: on a lost connection the library rejects it, which is only logged.
     expect(client.log).toContain('publishDone 0')
   })

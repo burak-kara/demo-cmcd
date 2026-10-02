@@ -94,8 +94,7 @@ export const DEFAULT_CMCD_CONFIG = {
  * (draft-wilaw-moq-cmcd-event-timeline-00 §4.2). The track name is resolved per player.
  * `depends` lists the media tracks the reports describe (draft-ietf-moq-msf-01 §8.2).
  * `connectionUri` names the collector viewers connect to for publishing it (MSF-01
- * §5.2.36); without one they publish it on the relay that delivered the catalog, over a
- * connection of their own (a SHOULD of §5.2.36 departed from: see {@link CmcdSession}).
+ * §5.2.36); without one they publish it on the connection that delivered the catalog.
  * The namespace names the target, `cmcd/relay/…` or `cmcd/collector/…`, so that a catalog
  * asking for both keeps track names unique per namespace (MSF-01 §5.2.3).
  */
@@ -212,11 +211,23 @@ export interface CmcdTargetView {
   error?: string
 }
 
-/** The part of {@link MOQtailClient} a CMCD session uses; tests supply a fake. */
-export type CmcdClient = Pick<
-  MOQtailClient,
-  'addOrUpdateTrack' | 'publish' | 'publishDone' | 'publications' | 'disconnect' | 'onSessionTerminated'
->
+/** The part of {@link MOQtailClient} a CMCD target publishes with; tests supply a fake. */
+export type CmcdPublisher = Pick<MOQtailClient, 'addOrUpdateTrack' | 'publish' | 'publishDone' | 'publications'>
+
+/** A connection the session opens itself, to a collector, and so also closes. */
+export type CmcdClient = CmcdPublisher & Pick<MOQtailClient, 'disconnect' | 'onSessionTerminated'>
+
+/**
+ * The connection that delivered the catalog. Targets without a `connectionUri` publish on it
+ * (MSF-01 §5.2.36); its owner, the viewer's Connect (`usePlayback`), closes it, so the session
+ * never does.
+ */
+export interface CmcdRelay {
+  url: string
+  client: CmcdPublisher
+  /** Resolves once the connection has ended. */
+  closed: Promise<unknown>
+}
 
 /**
  * Lifecycle of one target. Reports are held in `pending` until the PUBLISH is accepted;
@@ -226,7 +237,7 @@ type TargetState =
   | { kind: 'pending'; backlog: MoqtObject[]; dropped: number }
   | {
       kind: 'live'
-      client: CmcdClient
+      client: CmcdPublisher
       requestId: bigint
       controller: ReadableStreamDefaultController<MoqtObject>
       publication?: PublishPublication | undefined
@@ -238,6 +249,8 @@ type TargetState =
 
 interface Target {
   view: CmcdTargetView
+  /** Publishes on the relay connection, having no `connectionUri`. */
+  onRelay: boolean
   reporter?: CmcdReporter | undefined
   state: TargetState
   /** Settles when the target is publishing or has failed. */
@@ -249,12 +262,12 @@ export interface CmcdSessionOptions {
   tracks: CMSFPublishTrack[]
   /** Namespace of the catalog track, inherited by publish tracks without one (MSF-01 §5.2.2). */
   catalogNamespace: string
-  /** Relay used when a track has no `connectionUri`. */
-  relayUrl: string
+  /** The connection that delivered the catalog, for tracks without a `connectionUri`. */
+  relay: CmcdRelay
   snapshot: () => CmcdPlayerSnapshot
   /** Called whenever a report is produced or a target changes state. */
   onUpdate?: (session: CmcdSession) => void
-  /** Opens a MOQT connection. Defaults to {@link MOQtailClient.new}. */
+  /** Opens a MOQT connection to a collector. Defaults to {@link MOQtailClient.new}. */
   connect?: (url: string) => Promise<CmcdClient>
   /** Overrides {@link CMCD_START_TIMEOUT_MS}. */
   startTimeoutMs?: number
@@ -272,8 +285,8 @@ const errorMessage = (err: unknown) => (err instanceof Error ? err.message : Str
  * live track source drops what is produced before publishing starts). Connecting and the
  * PUBLISH round trip each get {@link CMCD_START_TIMEOUT_MS}; a target that runs out fails
  * without affecting the others, as does one whose connection or publication is lost.
- * Connections are shared per endpoint and are separate from the media connection, so
- * reporting survives player restarts.
+ * Targets without a `connectionUri` publish on the relay connection the player watches on;
+ * the session opens one connection per collector endpoint and closes those it opened.
  */
 export class CmcdSession {
   /** Generated session id, used as `%player-id%` and as `sid` unless a target configures one. */
@@ -292,6 +305,7 @@ export class CmcdSession {
     this.#startTimeoutMs = options.startTimeoutMs ?? CMCD_START_TIMEOUT_MS
     for (const track of options.tracks) this.#targets.push(this.#createTarget(track))
     this.ready = Promise.all(this.#targets.map((t) => t.started)).then(() => {})
+    void options.relay.closed.then((reason) => this.#relayLost(reason))
   }
 
   /** A snapshot of every target; later changes are announced through `onUpdate`. */
@@ -352,10 +366,19 @@ export class CmcdSession {
     return client
   }
 
+  #relayLost(reason: unknown): void {
+    if (this.#stopping) return
+    for (const target of this.#targets) {
+      if (!target.onRelay) continue
+      if (target.state.kind !== 'pending' && target.state.kind !== 'live') continue
+      this.#fail(target, new Error(`relay connection lost: ${errorMessage(reason)}`))
+    }
+  }
+
   #connectionLost(url: string, reason: unknown): void {
     if (this.#stopping) return
     for (const target of this.#targets) {
-      if (target.view.url !== url) continue
+      if (target.onRelay || target.view.url !== url) continue
       if (target.state.kind !== 'pending' && target.state.kind !== 'live') continue
       this.#fail(target, new Error(`connection to ${url} lost: ${errorMessage(reason)}`))
     }
@@ -367,12 +390,13 @@ export class CmcdSession {
       view: {
         namespace: namespaceTemplate,
         name: track.name,
-        url: track.connectionUri ?? this.#options.relayUrl,
+        url: track.connectionUri ?? this.#options.relay.url,
         publishing: false,
         reports: 0,
         groups: 0,
         warnings: [],
       },
+      onRelay: track.connectionUri === undefined,
       state: { kind: 'pending', backlog: [], dropped: 0 },
       started: Promise.resolve(),
     }
@@ -426,7 +450,8 @@ export class CmcdSession {
   async #startPublishing(target: Target, track: CMSFPublishTrack, ftn: FullTrackName) {
     const label = targetLabel(target.view)
     try {
-      const client = await this.#client(target.view.url)
+      // A connectionUri equal to the relay's still gets a connection of its own (MSF-01 §5.2.36).
+      const client = target.onRelay ? this.#options.relay.client : await this.#client(target.view.url)
       let controller!: ReadableStreamDefaultController<MoqtObject>
       const stream = new ReadableStream<MoqtObject>({ start: (c) => (controller = c) })
       const trackEntry: Track = {

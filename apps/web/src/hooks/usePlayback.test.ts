@@ -19,13 +19,22 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
 import { buildMsfUrl } from '@demo-cmcd/msf';
-import type { PlayerOptions } from '@demo-cmcd/media';
+import type { PlayerOptions, RelayConnection } from '@demo-cmcd/media';
 import { renderHook } from '@/test/render-hook';
-import { fakeSessions } from '@/test/fake-cmcd-session';
+import { FakeCmcdSession, fakeSessions } from '@/test/fake-cmcd-session';
 import { usePlayback } from './usePlayback';
+
+/** A relay connection the test can end; `disconnects` counts its owner's disconnects. */
+interface FakeConnection extends RelayConnection {
+  disconnects: number;
+  close(reason: unknown): void;
+}
 
 /** What every fake Player and MSEBuffer did; `catalog` is what the next `initialize` returns. */
 const media = vi.hoisted(() => ({
+  connections: [] as FakeConnection[],
+  /** While set, every `connectRelay` waits for it. */
+  holdConnect: null as Promise<void> | null,
   players: [] as {
     options: PlayerOptions;
     calls: string[];
@@ -93,10 +102,29 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
       this.entry.disposed = true;
     }
   }
+  async function connectRelay(url: string): Promise<RelayConnection> {
+    let close!: (reason: unknown) => void;
+    const closed = new Promise<unknown>(resolve => (close = resolve));
+    const connection = {
+      url,
+      closed,
+      close,
+      disconnects: 0,
+      client: {
+        disconnect: async () => {
+          connection.disconnects++;
+        },
+      },
+    } as unknown as FakeConnection;
+    media.connections.push(connection);
+    if (media.holdConnect) await media.holdConnect;
+    return connection;
+  }
   return {
     ...(await importOriginal<typeof import('@demo-cmcd/media')>()),
     Player,
     MSEBuffer,
+    connectRelay,
   };
 });
 
@@ -172,6 +200,9 @@ describe('usePlayback', () => {
     media.failNext = {};
     media.holdDispose = null;
     media.holdAttach = null;
+    media.connections.length = 0;
+    media.holdConnect = null;
+    FakeCmcdSession.holdStop = null;
     fakeSessions.length = 0;
     history.replaceState(null, '', '/');
   });
@@ -279,12 +310,95 @@ describe('usePlayback', () => {
       'startMedia',
     ]);
     expect(session().stopped).toBe(0);
+    // One relay session for both players and the Relay target: a switch does not reconnect.
+    expect(media.connections).toHaveLength(1);
+    expect(media.players.map(p => p.options.client)).toEqual([
+      media.connections[0]!.client,
+      media.connections[0]!.client,
+    ]);
+    expect(media.connections[0]!.disconnects).toBe(0);
     expect(session().reports.map(r => r.sta)).toContain('p');
     // Starting again, then the lower bitrate, both while nothing renders.
     expect(session().reports.slice(-2)).toMatchObject([
       { event: 'ps', sta: 's' },
       { event: 'bc', sta: 's' },
     ]);
+  });
+
+  it('connects once per Connect and shares the connection with the Relay target', async () => {
+    const { hook, connect } = setup();
+    await connect();
+
+    expect(media.connections.map(c => c.url)).toEqual([hook.current().relayUrl]);
+    expect(media.players[0]!.options.client).toBe(media.connections[0]!.client);
+    expect(session().options.relay).toBe(media.connections[0]);
+  });
+
+  it('disconnects a replaced connection only once its CMCD session has stopped', async () => {
+    const { connect } = setup();
+    await connect();
+    let stopped!: () => void;
+    FakeCmcdSession.holdStop = new Promise(resolve => (stopped = resolve));
+
+    await connect();
+    await settle();
+    expect(media.connections.map(c => c.disconnects)).toEqual([0, 0]);
+
+    stopped();
+    await settle();
+    expect(media.connections.map(c => c.disconnects)).toEqual([1, 0]);
+  });
+
+  it('disconnects on reset', async () => {
+    const { hook, connect } = setup();
+    await connect();
+    await act(() => hook.current().reset());
+    await settle();
+    expect(media.connections[0]!.disconnects).toBe(1);
+  });
+
+  it('disconnects a connection that opens after its Connect was replaced', async () => {
+    const { hook } = setup();
+    let opened!: () => void;
+    media.holdConnect = new Promise(resolve => (opened = resolve));
+
+    // Outside act: act would wait for the connection.
+    const connecting = hook.current().connect();
+    await act(() => hook.current().reset());
+    media.holdConnect = null;
+    opened();
+    await connecting;
+    await settle();
+
+    expect(media.connections[0]!.disconnects).toBe(1);
+    expect(media.players).toHaveLength(0);
+  });
+
+  it('fails playback when the relay connection is lost', async () => {
+    const { hook, connect } = setup();
+    await connect();
+
+    act(() => media.connections[0]!.close(new Error('relay went away')));
+    await settle();
+
+    expect(hook.current().status).toBe('error');
+    expect(hook.current().error).toBe('relay connection lost: relay went away');
+    // Reported as the error the viewer sees, not left as a stall (CTA-5004-B e, sta=f).
+    expect(session().reports.slice(-2)).toMatchObject([
+      { event: 'e', extra: { ec: [{ value: 'RELAY_CONNECTION_LOST' }] } },
+      { event: 'ps', sta: 'f' },
+    ]);
+  });
+
+  it('ignores the loss of a replaced connection', async () => {
+    const { hook, connect } = setup();
+    await connect();
+    await connect();
+
+    act(() => media.connections[0]!.close(new Error('disconnected')));
+    await settle();
+
+    expect(hook.current().status).toBe('playing');
   });
 
   it('stops playback when every track is unchecked', async () => {
@@ -422,6 +536,8 @@ describe('usePlayback', () => {
 
       expect(livePlayers()).toHaveLength(1);
       expect(livePlayers()[0]!.calls).toContain('addMediaTrack:lo');
+      // The switch replaced the second Connect while it ran, so it plays on that Connect's connection.
+      expect(livePlayers()[0]!.options.client).toBe(media.connections[1]!.client);
       expect(fakeSessions).toHaveLength(2);
       expect(fakeSessions[0]!.stopped).toBe(1);
       expect(fakeSessions[1]!.stopped).toBe(0);
@@ -446,6 +562,8 @@ describe('usePlayback', () => {
 
       expect(livePlayers()).toHaveLength(1);
       expect(livePlayers()[0]!.calls).toContain('addMediaTrack:lo');
+      expect(media.connections).toHaveLength(1);
+      expect(livePlayers()[0]!.options.client).toBe(media.connections[0]!.client);
       expect(session().stopped).toBe(0);
       expect(session().reports[0]?.event).toBe('ps');
     });

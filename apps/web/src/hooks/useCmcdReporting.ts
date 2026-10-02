@@ -20,6 +20,7 @@ import {
   CmcdPlayerMetrics,
   CmcdSession,
   cmcdPublishTrack,
+  type CmcdRelay,
   type CmcdTargetView,
 } from '@demo-cmcd/cmcd';
 import { parsePublishTracks, type CMSFPublishTrack } from '@demo-cmcd/msf';
@@ -34,14 +35,15 @@ export interface CmcdReporting {
   begin(video: HTMLVideoElement): void;
   /**
    * Starts reporting to the catalog's CMCD targets without waiting for them; does nothing while
-   * a session is running.
+   * a session is running. Targets without a `connectionUri` publish on `relay`, the connection
+   * that delivered the catalog.
    */
-  start(catalog: CMSFCatalog, catalogPayload: Uint8Array | null): void;
+  start(catalog: CMSFCatalog, catalogPayload: Uint8Array | null, relay: CmcdRelay): void;
   stop(): Promise<void>;
 }
 
 /** CMCD reporting state: one session per Connect, surviving track switches. */
-export function useCmcdReporting(relayUrl: string, namespace: string): CmcdReporting {
+export function useCmcdReporting(namespace: string): CmcdReporting {
   const metricsRef = useRef<CmcdPlayerMetrics | null>(null);
   const cmcdRef = useRef<CmcdSession | null>(null);
   const [targets, setTargets] = useState<CmcdTargetView[] | null>(null);
@@ -80,7 +82,7 @@ export function useCmcdReporting(relayUrl: string, namespace: string): CmcdRepor
   // Starts reporting without waiting for the CMCD targets: playback never waits on them,
   // and a CMCD failure never fails playback.
   const start = useCallback(
-    (catalog: CMSFCatalog, catalogPayload: Uint8Array | null) => {
+    (catalog: CMSFCatalog, catalogPayload: Uint8Array | null, relay: CmcdRelay) => {
       const playerMetrics = metricsRef.current;
       if (!playerMetrics || cmcdRef.current) return;
       let tracks: CMSFPublishTrack[] = [];
@@ -103,7 +105,7 @@ export function useCmcdReporting(relayUrl: string, namespace: string): CmcdRepor
         const session = new CmcdSession({
           tracks,
           catalogNamespace: namespace,
-          relayUrl,
+          relay,
           snapshot: () => playerMetrics.snapshot(),
           // A stopped session may still settle its targets; only the current one is shown.
           onUpdate: s => {
@@ -118,7 +120,7 @@ export function useCmcdReporting(relayUrl: string, namespace: string): CmcdRepor
         logger.error('cmcd', `reporting disabled: ${(err as Error).message}`);
       }
     },
-    [relayUrl, namespace],
+    [namespace],
   );
 
   return { targets, metrics, begin, start, stop };
