@@ -78,6 +78,10 @@ Then, in Chrome:
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
+Or let `node dev/manual/open-tabs.mjs [tabs]` open these in a throwaway Chrome Canary: the Publish tab, and once you go live, `tabs - 1` watch tabs on the Watch URL (`tabs` defaults to 4), two per split view; the dashboard opens in a second window at the top of the screen, behind them. Its header lists the options.
+
+The script runs `/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary` (macOS). On another system or install location, point `CHROME` at a Chrome 155+ binary, e.g. `CHROME=google-chrome-canary` on Linux; older Chrome opens the tabs without split views.
+
 The dev server pre-fills the relay (`moqt://127.0.0.1:4433`) and the **CMCD collector** (`moqt://localhost:4443`) from `apps/web/.env.development`; override them in the untracked `apps/web/.env.development.local`. Production builds default to `moqt://relay.moqtail.dev` and `moqt://cmcd-collector.moqtail.dev`.
 
 ### Sources
