@@ -22,6 +22,7 @@ import { VideoPlayer } from '@/components/VideoPlayer';
 import { LocalPreview } from '@/components/LocalPreview';
 import { usePlayback } from '@/hooks/usePlayback';
 import { usePublisher } from '@/hooks/usePublisher';
+import { VIDEO_TRACK } from '@/publish/encoding';
 
 export function App() {
   const [tab, setTab] = useState<Tab>('watch');
@@ -43,11 +44,17 @@ export function App() {
   const { sources, publishStatus, testStream } = publishing;
   const activeCameraStream = sources.find(s => s.kind === 'camera' && s.enabled)?.stream ?? null;
   const activeScreenStream = sources.find(s => s.kind === 'screen' && s.enabled)?.stream ?? null;
-  const previewCameraStream = activeCameraStream ?? testStream;
+  const previewScreen = activeScreenStream && {
+    stream: activeScreenStream,
+    label: VIDEO_TRACK.screen,
+  };
+  const previewOther = activeCameraStream
+    ? { stream: activeCameraStream, label: VIDEO_TRACK.camera }
+    : testStream && { stream: testStream, label: VIDEO_TRACK.test };
   const showPreview =
     tab === 'publish' &&
     (publishStatus === 'publishing' || !!activeCameraStream || !!activeScreenStream) &&
-    (!!previewCameraStream || !!activeScreenStream);
+    (!!previewOther || !!previewScreen);
 
   return (
     <div className="flex h-dvh w-dvw flex-col bg-neutral-950 font-sans text-neutral-100 antialiased">
@@ -83,7 +90,7 @@ export function App() {
               className="w-full overflow-hidden rounded-xl bg-black shadow-2xl shadow-black/60"
               style={{ aspectRatio: '16/9' }}
             >
-              <LocalPreview cameraStream={previewCameraStream} screenStream={activeScreenStream} />
+              <LocalPreview screen={previewScreen} other={previewOther} />
             </div>
           </main>
         ) : (

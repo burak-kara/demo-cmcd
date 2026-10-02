@@ -16,9 +16,16 @@
 
 import { useEffect, useRef } from 'preact/hooks';
 
+/** A local stream and its label: the name of the track it is published as. */
+export interface PreviewSource {
+  stream: MediaStream;
+  label: string;
+}
+
 interface LocalPreviewProps {
-  cameraStream: MediaStream | null;
-  screenStream: MediaStream | null;
+  screen: PreviewSource | null;
+  /** The camera or the Test Source: picture-in-picture over a screen share. */
+  other: PreviewSource | null;
 }
 
 function PreviewVideo({
@@ -54,29 +61,24 @@ function PreviewVideo({
   );
 }
 
-export function LocalPreview({ cameraStream, screenStream }: LocalPreviewProps) {
-  const hasBoth = !!cameraStream && !!screenStream;
-  const hasEither = !!cameraStream || !!screenStream;
-
-  if (!hasEither) return null;
-
-  if (hasBoth) {
-    // Screen as main, camera PiP in bottom-right
+export function LocalPreview({ screen, other }: LocalPreviewProps) {
+  if (screen && other) {
+    // Screen as main, the other source PiP in bottom-right
     return (
       <div className="relative h-full w-full overflow-hidden rounded-xl bg-black">
-        <PreviewVideo stream={screenStream!} className="h-full w-full" label="screen" />
+        <PreviewVideo stream={screen.stream} className="h-full w-full" label={screen.label} />
         <div className="absolute right-4 bottom-4 h-[22%] w-[25%] overflow-hidden rounded-lg border-2 border-white/20 shadow-lg">
-          <PreviewVideo stream={cameraStream!} className="h-full w-full" label="camera" />
+          <PreviewVideo stream={other.stream} className="h-full w-full" label={other.label} />
         </div>
       </div>
     );
   }
 
-  const stream = cameraStream ?? screenStream!;
-  const label = cameraStream ? 'camera' : 'screen';
+  const only = screen ?? other;
+  if (!only) return null;
   return (
     <div className="h-full w-full overflow-hidden rounded-xl bg-black">
-      <PreviewVideo stream={stream} className="h-full w-full" label={label} />
+      <PreviewVideo stream={only.stream} className="h-full w-full" label={only.label} />
     </div>
   );
 }

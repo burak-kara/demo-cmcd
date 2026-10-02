@@ -38,6 +38,7 @@ import {
   SILENT_AUDIO_CONFIG,
   TEST_AUDIO_TRACK,
   TEST_ENCODER_CONFIG,
+  VIDEO_TRACK,
 } from './encoding';
 import { SILENT_AUDIO_TICK_HZ, SilentAudio } from './silent-audio';
 import { startCapture, startPacedCapture, type Capture } from './sources';
@@ -139,9 +140,10 @@ export class Publisher {
     namespace: string,
   ): Promise<void> {
     const kind = source.kind;
+    const trackName = VIDEO_TRACK[kind];
     const config = videoConfig(source);
     catalog.tracks.push({
-      name: kind,
+      name: trackName,
       role: 'video',
       packaging: 'cmaf',
       codec: config.codec,
@@ -151,10 +153,10 @@ export class Publisher {
       timescale: CMAFMuxer.TIMESCALE,
     });
     const video = new VideoTrackPipeline({
-      channel: await session.track(kind, MEDIA_PRIORITY),
+      channel: await session.track(trackName, MEDIA_PRIORITY),
       config,
-      onInit: init => catalogPublisher.setInitData(kind, init),
-      onError: e => this.#encoderError(kind, e),
+      onInit: init => catalogPublisher.setInitData(trackName, init),
+      onError: e => this.#encoderError(trackName, e),
     });
     this.#pipelines.push(video);
     const every = keyframeEvery(config.framerate, KEYFRAME_INTERVAL_S[kind]);

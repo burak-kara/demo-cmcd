@@ -15,7 +15,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { cameraBitrate, keyframeEvery } from './encoding';
+import {
+  cameraBitrate,
+  keyframeEvery,
+  SCREEN_AUDIO_TRACK,
+  TEST_AUDIO_TRACK,
+  VIDEO_TRACK,
+} from './encoding';
 
 describe('encoding', () => {
   it('spaces keyframes by time, whatever the frame rate', () => {
@@ -29,5 +35,11 @@ describe('encoding', () => {
     expect(cameraBitrate(1280, 720, 30)).toBe(1_106_000);
     expect(cameraBitrate(640, 480, 15)).toBe(184_000);
     expect(cameraBitrate(1920, 1080, 60)).toBe(4_000_000);
+  });
+
+  it('names each track after its source', () => {
+    expect(VIDEO_TRACK).toEqual({ camera: 'camera', screen: 'screen', test: 'test-video' });
+    expect(TEST_AUDIO_TRACK).toBe('test-audio');
+    expect(SCREEN_AUDIO_TRACK).toBe('screen-audio');
   });
 });

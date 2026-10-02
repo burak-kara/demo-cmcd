@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import type { SourceKind } from '../types';
+
 // H.264 High Profile Level 4.0 — resolution and bitrate set at runtime from track settings
 export const CAMERA_ENCODER_CONFIG_BASE: Omit<VideoEncoderConfig, 'width' | 'height' | 'bitrate'> =
   {
@@ -45,10 +47,17 @@ export const TEST_ENCODER_CONFIG: VideoEncoderConfig & { framerate: number } = {
   avc: { format: 'avc' },
 };
 
+/** The video track each source publishes; the local preview is labelled with the same name. */
+export const VIDEO_TRACK = {
+  camera: 'camera',
+  screen: 'screen',
+  test: 'test-video',
+} as const satisfies Record<SourceKind, string>;
+
 // Silent audio for the test and screen sources. Chrome pauses video-only media while its tab is
 // hidden, but keeps playing media with an unmuted audio track, so viewers watching in a
 // background tab keep playing.
-export const TEST_AUDIO_TRACK = 'audio';
+export const TEST_AUDIO_TRACK = 'test-audio';
 export const SCREEN_AUDIO_TRACK = 'screen-audio';
 export const OPUS_FRAME_US = 20_000;
 export const SILENT_AUDIO_CONFIG = {
