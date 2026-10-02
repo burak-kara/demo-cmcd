@@ -44,6 +44,30 @@ function getWatchUrl(relayUrl: string, namespace: string): string {
   return `${base}?url=${encodeURIComponent(msfUrl)}`;
 }
 
+/** A URL as typed, compared without case, surrounding blanks or a trailing slash. */
+const normalizeUrl = (url: string) => url.trim().toLowerCase().replace(/\/+$/, '');
+
+/** Why the chosen CMCD targets cannot be used, or null when they can. */
+function cmcdTargetsError(
+  requestCmcd: boolean,
+  toRelay: boolean,
+  toCollector: boolean,
+  collectorUrl: string,
+  relayUrl: string,
+): string | null {
+  if (!requestCmcd) return null;
+  if (!toRelay && !toCollector) return 'Choose where viewers report CMCD';
+  if (!toCollector) return null;
+  if (!collectorUrl.trim()) return 'Enter the collector URL';
+  // A connectionUri always gets a new connection (MSF-01 §5.2.36): viewers would open a
+  // second session to the relay, and the reports would reach the collector, if at all, by the
+  // relay route.
+  if (normalizeUrl(collectorUrl) === normalizeUrl(relayUrl)) {
+    return 'The collector URL is the relay: choose Relay instead';
+  }
+  return null;
+}
+
 const DEFAULT_SOURCES: SourceState[] = [
   { kind: 'camera', enabled: false, available: false, embedTimestamp: false },
   { kind: 'screen', enabled: false, available: false, embedTimestamp: false },
@@ -57,7 +81,16 @@ export function usePublisher(tab: Tab): Publishing {
   const [publishStatus, setPublishStatus] = useState<PublishStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [requestCmcd, setRequestCmcd] = useState(true);
+  const [cmcdToRelay, setCmcdToRelay] = useState(false);
+  const [cmcdToCollector, setCmcdToCollector] = useState(true);
   const [cmcdCollectorUrl, setCmcdCollectorUrl] = useState(DEFAULT_CMCD_COLLECTOR_URL);
+  const targetsError = cmcdTargetsError(
+    requestCmcd,
+    cmcdToRelay,
+    cmcdToCollector,
+    cmcdCollectorUrl,
+    relayUrl,
+  );
   const publisherRef = useRef<Publisher | null>(null);
 
   // Check device availability when switching to publish tab
@@ -139,7 +172,7 @@ export function usePublisher(tab: Tab): Publishing {
   }, []);
 
   const onPublish = useCallback(async () => {
-    if (publisherRef.current) return;
+    if (publisherRef.current || targetsError) return;
 
     setPublishStatus('connecting');
     setError(null);
@@ -150,7 +183,10 @@ export function usePublisher(tab: Tab): Publishing {
       namespace: nsParts,
       sources,
       requestCmcd,
-      cmcdCollectorUrl,
+      cmcdTargets: {
+        relay: cmcdToRelay,
+        ...(cmcdToCollector ? { collectorUrl: cmcdCollectorUrl.trim() } : {}),
+      },
       onStatus: (s, err) => {
         // A failed publisher has stopped itself: let Go Live start a new one.
         if (s === 'error' && publisherRef.current === publisher) publisherRef.current = null;
@@ -160,7 +196,16 @@ export function usePublisher(tab: Tab): Publishing {
     });
     publisherRef.current = publisher;
     await publisher.start();
-  }, [relayUrl, namespace, sources, requestCmcd, cmcdCollectorUrl]);
+  }, [
+    relayUrl,
+    namespace,
+    sources,
+    requestCmcd,
+    cmcdToRelay,
+    cmcdToCollector,
+    cmcdCollectorUrl,
+    targetsError,
+  ]);
 
   const onStop = useCallback(async () => {
     await publisherRef.current?.stop();
@@ -191,8 +236,13 @@ export function usePublisher(tab: Tab): Publishing {
     onTimestampToggle,
     requestCmcd,
     onRequestCmcdChange: setRequestCmcd,
+    cmcdToRelay,
+    onCmcdToRelayChange: setCmcdToRelay,
+    cmcdToCollector,
+    onCmcdToCollectorChange: setCmcdToCollector,
     cmcdCollectorUrl,
     onCmcdCollectorUrlChange: setCmcdCollectorUrl,
+    cmcdTargetsError: targetsError,
     publishStatus,
     onPublish,
     onStop,

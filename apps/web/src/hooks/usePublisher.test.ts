@@ -207,8 +207,71 @@ describe('usePublisher', () => {
   });
 
   describe('publishing', () => {
-    it('starts with the default CMCD collector', () => {
-      expect(setup().current().cmcdCollectorUrl).toBe(DEFAULT_CMCD_COLLECTOR_URL);
+    it('starts reporting CMCD to the default collector only', () => {
+      expect(setup().current()).toMatchObject({
+        requestCmcd: true,
+        cmcdToRelay: false,
+        cmcdToCollector: true,
+        cmcdCollectorUrl: DEFAULT_CMCD_COLLECTOR_URL,
+        cmcdTargetsError: null,
+      });
+    });
+
+    it('reports CMCD to the relay and the collector when both are chosen', async () => {
+      const hook = setup();
+      act(() => {
+        hook.current().onCmcdToRelayChange(true);
+        hook.current().onCmcdCollectorUrlChange('moqt://collector.test');
+      });
+      await act(() => hook.current().onPublish());
+      expect(publishers.created[0]!.config.cmcdTargets).toEqual({
+        relay: true,
+        collectorUrl: 'moqt://collector.test',
+      });
+    });
+
+    it('sends no collector URL when only the relay is chosen', async () => {
+      const hook = setup();
+      act(() => {
+        hook.current().onCmcdToRelayChange(true);
+        hook.current().onCmcdToCollectorChange(false);
+        hook.current().onCmcdCollectorUrlChange('');
+      });
+      expect(hook.current().cmcdTargetsError).toBeNull();
+      await act(() => hook.current().onPublish());
+      expect(publishers.created[0]!.config.cmcdTargets).toEqual({ relay: true });
+    });
+
+    it.each([
+      ['no target', false, false, 'moqt://collector.test', 'Choose where viewers report CMCD'],
+      ['an empty collector URL', false, true, '  ', 'Enter the collector URL'],
+      [
+        'the relay as the collector',
+        true,
+        true,
+        ' MOQT://127.0.0.1:4433/ ',
+        'The collector URL is the relay: choose Relay instead',
+      ],
+    ])('does not go live with %s', async (_, toRelay, toCollector, collectorUrl, message) => {
+      const hook = setup();
+      act(() => {
+        hook.current().onRelayUrlChange('moqt://127.0.0.1:4433');
+        hook.current().onCmcdToRelayChange(toRelay);
+        hook.current().onCmcdToCollectorChange(toCollector);
+        hook.current().onCmcdCollectorUrlChange(collectorUrl);
+      });
+      expect(hook.current().cmcdTargetsError).toBe(message);
+      await act(() => hook.current().onPublish());
+      expect(publishers.created).toHaveLength(0);
+    });
+
+    it('needs no CMCD target when CMCD is not requested', () => {
+      const hook = setup();
+      act(() => {
+        hook.current().onRequestCmcdChange(false);
+        hook.current().onCmcdToCollectorChange(false);
+      });
+      expect(hook.current().cmcdTargetsError).toBeNull();
     });
 
     it('builds the publisher from the form', async () => {
@@ -227,7 +290,7 @@ describe('usePublisher', () => {
       expect(config).toMatchObject({
         namespace: ['moqtail', 'x-y'],
         requestCmcd: false,
-        cmcdCollectorUrl: 'moqt://collector.test',
+        cmcdTargets: { relay: false, collectorUrl: 'moqt://collector.test' },
       });
       expect(config.sources.find(s => s.kind === 'test')?.enabled).toBe(true);
     });

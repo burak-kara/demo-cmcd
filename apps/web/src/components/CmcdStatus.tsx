@@ -33,6 +33,10 @@ function TargetState({ target }: { target: CmcdTargetView }) {
   );
 }
 
+/** The host and port a target reports to: its namespace already names the target. */
+const host = (target: CmcdTargetView) =>
+  target.url.replace(/^[a-z]+:\/\//i, '').replace(/[/?#].*$/, '');
+
 /** Watch-tab summary of the CMCD reports this player is publishing. */
 export function CmcdStatus({ targets }: { targets: CmcdTargetView[] }) {
   return (
@@ -45,11 +49,14 @@ export function CmcdStatus({ targets }: { targets: CmcdTargetView[] }) {
       </div>
       {targets.map(target => (
         <div
-          key={`${target.namespace}/${target.name}`}
+          key={`${target.url} ${target.namespace}/${target.name}`}
           className="space-y-1 rounded-lg border border-neutral-800 bg-neutral-900/60 p-2"
         >
-          <p className="truncate font-mono text-[10px] text-neutral-300" title={target.namespace}>
-            → {target.namespace}
+          <p
+            className="truncate font-mono text-[10px] text-neutral-300"
+            title={`${target.namespace} via ${target.url}`}
+          >
+            → {target.namespace} · {host(target)}
           </p>
           {target.sid && (
             <p className="truncate font-mono text-[10px] text-neutral-500" title={target.sid}>

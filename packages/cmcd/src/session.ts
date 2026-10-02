@@ -94,7 +94,10 @@ export const DEFAULT_CMCD_CONFIG = {
  * (draft-wilaw-moq-cmcd-event-timeline-00 §4.2). The track name is resolved per player.
  * `depends` lists the media tracks the reports describe (draft-ietf-moq-msf-01 §8.2).
  * `connectionUri` names the collector viewers connect to for publishing it (MSF-01
- * §5.2.36); without one they publish it on the connection that delivered the catalog.
+ * §5.2.36); without one they publish it on the relay that delivered the catalog, over a
+ * connection of their own (a SHOULD of §5.2.36 departed from: see {@link CmcdSession}).
+ * The namespace names the target, `cmcd/relay/…` or `cmcd/collector/…`, so that a catalog
+ * asking for both keeps track names unique per namespace (MSF-01 §5.2.3).
  */
 export function cmcdPublishTrack(
   contentNamespace: string,
@@ -103,7 +106,7 @@ export function cmcdPublishTrack(
 ): CMSFPublishTrack {
   const uri = connectionUri?.trim()
   return {
-    namespace: `${CMCD_NAMESPACE_PREFIX}/${contentNamespace}`,
+    namespace: `${CMCD_NAMESPACE_PREFIX}/${uri ? 'collector' : 'relay'}/${contentNamespace}`,
     name: '%player-id%',
     packaging: EVENT_TIMELINE_PACKAGING,
     eventType: CMCD_EVENT_TYPE,
@@ -112,6 +115,31 @@ export function cmcdPublishTrack(
     cmcdConfig: DEFAULT_CMCD_CONFIG,
     ...(uri ? { connectionUri: uri } : {}),
   }
+}
+
+/** Where viewers report CMCD: the relay they watch from, a collector, or both. */
+export interface CmcdTargets {
+  /** Report on the relay: a publish track without `connectionUri`. */
+  relay: boolean
+  /** Collector to report to; blank means none. */
+  collectorUrl?: string | undefined
+}
+
+/**
+ * One CMCD publish track per target (see {@link cmcdPublishTrack}): none for the relay,
+ * `connectionUri` for a collector. A viewer reports to each, so it sends every report
+ * once per target.
+ */
+export function cmcdPublishTracks(
+  contentNamespace: string,
+  depends: string[],
+  targets: CmcdTargets,
+): CMSFPublishTrack[] {
+  const collectorUrl = targets.collectorUrl?.trim()
+  return [
+    ...(targets.relay ? [cmcdPublishTrack(contentNamespace, depends)] : []),
+    ...(collectorUrl ? [cmcdPublishTrack(contentNamespace, depends, collectorUrl)] : []),
+  ]
 }
 
 /**
@@ -171,6 +199,8 @@ function substitute(value: string, variables: Record<string, string>): string {
 export interface CmcdTargetView {
   namespace: string
   name: string
+  /** Endpoint the target publishes to: the collector, or the relay without `connectionUri`. */
+  url: string
   /** Session id this target reports in `sid`: the configured one, else the generated one. */
   sid?: string | undefined
   /** False until the PUBLISH is accepted; reports made before then are held back. */
@@ -208,8 +238,6 @@ type TargetState =
 
 interface Target {
   view: CmcdTargetView
-  /** Endpoint the target publishes to, once known. */
-  url?: string
   reporter?: CmcdReporter | undefined
   state: TargetState
   /** Settles when the target is publishing or has failed. */
@@ -327,7 +355,7 @@ export class CmcdSession {
   #connectionLost(url: string, reason: unknown): void {
     if (this.#stopping) return
     for (const target of this.#targets) {
-      if (target.url !== url) continue
+      if (target.view.url !== url) continue
       if (target.state.kind !== 'pending' && target.state.kind !== 'live') continue
       this.#fail(target, new Error(`connection to ${url} lost: ${errorMessage(reason)}`))
     }
@@ -339,6 +367,7 @@ export class CmcdSession {
       view: {
         namespace: namespaceTemplate,
         name: track.name,
+        url: track.connectionUri ?? this.#options.relayUrl,
         publishing: false,
         reports: 0,
         groups: 0,
@@ -397,9 +426,7 @@ export class CmcdSession {
   async #startPublishing(target: Target, track: CMSFPublishTrack, ftn: FullTrackName) {
     const label = targetLabel(target.view)
     try {
-      const url = track.connectionUri ?? this.#options.relayUrl
-      target.url = url
-      const client = await this.#client(url)
+      const client = await this.#client(target.view.url)
       let controller!: ReadableStreamDefaultController<MoqtObject>
       const stream = new ReadableStream<MoqtObject>({ start: (c) => (controller = c) })
       const trackEntry: Track = {

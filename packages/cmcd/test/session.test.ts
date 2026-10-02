@@ -26,7 +26,7 @@ import {
   type MoqtObject,
   type Track,
 } from 'moqtail'
-import { CmcdSession, cmcdPublishTrack, type CmcdClient } from '../src/session'
+import { CmcdSession, cmcdPublishTrack, cmcdPublishTracks, type CmcdClient } from '../src/session'
 
 interface FakeOptions {
   /** Answer PUBLISH with this error instead of accepting it. */
@@ -226,6 +226,91 @@ describe('CmcdSession', () => {
     ])
   })
 
+  it('reports to the relay and to a collector at once, each on its own connection', async () => {
+    const relay = new FakeClient()
+    const collector = new FakeClient()
+    const clients: Record<string, FakeClient> = { 'moqt://relay.test': relay, 'moqt://collector.test': collector }
+    const connected: string[] = []
+    const s = new CmcdSession({
+      tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://collector.test' }),
+      catalogNamespace: 'moqtail/red-fox',
+      relayUrl: 'moqt://relay.test',
+      snapshot: () => ({ sta: 'p' }),
+      connect: async (url) => {
+        connected.push(url)
+        return clients[url] as unknown as CmcdClient
+      },
+    })
+    s.report('ps')
+    relay.accept()
+    collector.accept()
+    await s.ready
+    s.report('ps')
+    expect(connected).toEqual(['moqt://relay.test', 'moqt://collector.test'])
+    expect(s.targets.map((t) => [t.url, t.name, t.sid, t.reports, t.publishing])).toEqual([
+      ['moqt://relay.test', s.sid, s.sid, 2, true],
+      ['moqt://collector.test', s.sid, s.sid, 2, true],
+    ])
+    await vi.waitFor(() => expect(relay.objects.map((o) => o.location.group)).toEqual([0n, 1n]))
+    await vi.waitFor(() => expect(collector.objects.map((o) => o.location.group)).toEqual([0n, 1n]))
+    await s.stop()
+  })
+
+  it('numbers and derives starvation per target (CTA-5004-B sn, bs, bsd)', async () => {
+    const relay = new FakeClient()
+    const collector = new FakeClient()
+    const clients: Record<string, FakeClient> = { 'moqt://relay.test': relay, 'moqt://collector.test': collector }
+    let starvations: number[] = []
+    const s = new CmcdSession({
+      tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://collector.test' }),
+      catalogNamespace: 'moqtail/red-fox',
+      relayUrl: 'moqt://relay.test',
+      snapshot: () => ({ starvationDurationsMs: starvations }),
+      connect: async (url) => clients[url] as unknown as CmcdClient,
+    })
+    relay.accept()
+    collector.accept()
+    await s.ready
+    s.report('ps')
+    starvations = [300]
+    s.report('ps')
+    const reported = (client: FakeClient) =>
+      client.objects.map((o) => {
+        const { sn, bs, bsd } = decodeTimelinePayload(o.payload!)[0]!.data
+        return { sn, bs, bsd }
+      })
+    const expected = [
+      { sn: 0, bs: undefined, bsd: undefined },
+      { sn: 1, bs: true, bsd: '(300)' },
+    ]
+    await vi.waitFor(() => expect(reported(relay)).toEqual(expected))
+    await vi.waitFor(() => expect(reported(collector)).toEqual(expected))
+    await s.stop()
+  })
+
+  it('keeps reporting to the relay when the collector cannot be reached', async () => {
+    const relay = new FakeClient()
+    const s = new CmcdSession({
+      tracks: cmcdPublishTracks('moqtail/red-fox', ['video'], { relay: true, collectorUrl: 'moqt://down.test' }),
+      catalogNamespace: 'moqtail/red-fox',
+      relayUrl: 'moqt://relay.test',
+      snapshot: () => ({ sta: 'p' }),
+      connect: async (url) => {
+        if (url !== 'moqt://relay.test') throw new Error('connection refused')
+        return relay as unknown as CmcdClient
+      },
+    })
+    relay.accept()
+    await s.ready
+    s.report('ps')
+    expect(s.targets.map((t) => [t.url, t.publishing, t.error])).toEqual([
+      ['moqt://relay.test', true, undefined],
+      ['moqt://down.test', false, 'connection refused'],
+    ])
+    await vi.waitFor(() => expect(relay.objects).toHaveLength(1))
+    await s.stop()
+  })
+
   it('fails a target with an unusable configuration instead of throwing', async () => {
     const client = new FakeClient()
     const { s } = session(client, [cmcdTrack({ cmcdConfig: { events: [] } }), cmcdTrack({ name: '%unknown%' })])
@@ -353,5 +438,31 @@ describe('cmcdPublishTrack', () => {
     expect(at(' moqt://collector.test ').connectionUri).toBe('moqt://collector.test')
     expect(at()).not.toHaveProperty('connectionUri')
     expect(at('  ')).not.toHaveProperty('connectionUri')
+  })
+})
+
+describe('cmcdPublishTracks', () => {
+  const tracks = (targets: Parameters<typeof cmcdPublishTracks>[2]) =>
+    cmcdPublishTracks('moqtail/red-fox', ['video'], targets).map((t) => [t.namespace, t.name, t.connectionUri])
+
+  it('asks for one track per target, each in its own namespace (MSF-01 §5.2.3, §5.2.36)', () => {
+    expect(tracks({ relay: true, collectorUrl: 'moqt://collector.test' })).toEqual([
+      ['cmcd/relay/moqtail/red-fox', '%player-id%', undefined],
+      ['cmcd/collector/moqtail/red-fox', '%player-id%', 'moqt://collector.test'],
+    ])
+  })
+
+  it('asks for the relay or the collector alone', () => {
+    expect(tracks({ relay: true })).toEqual([['cmcd/relay/moqtail/red-fox', '%player-id%', undefined]])
+    expect(tracks({ relay: false, collectorUrl: ' moqt://collector.test ' })).toEqual([
+      ['cmcd/collector/moqtail/red-fox', '%player-id%', 'moqt://collector.test'],
+    ])
+  })
+
+  it('asks for no collector track without a collector URL', () => {
+    expect(tracks({ relay: true, collectorUrl: '  ' })).toEqual([
+      ['cmcd/relay/moqtail/red-fox', '%player-id%', undefined],
+    ])
+    expect(tracks({ relay: false, collectorUrl: '' })).toEqual([])
   })
 })

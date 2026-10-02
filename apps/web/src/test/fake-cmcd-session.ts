@@ -49,6 +49,7 @@ export class FakeCmcdSession {
     this.targets = options.tracks.map(t => ({
       namespace: t.namespace ?? options.catalogNamespace,
       name: t.name,
+      url: t.connectionUri ?? options.relayUrl,
       publishing: false,
       reports: 0,
       groups: 0,

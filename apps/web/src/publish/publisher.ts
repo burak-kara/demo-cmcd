@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
+import { cmcdPublishTracks, type CmcdTargets } from '@demo-cmcd/cmcd';
 import {
   AudioTrackPipeline,
   CatalogPublisher,
@@ -53,8 +53,8 @@ export interface PublisherConfig {
   sources: SourceState[];
   /** Ask viewers to report CMCD via a catalog publish track. */
   requestCmcd: boolean;
-  /** Collector viewers send CMCD to; empty sends it to the relay they watch from. */
-  cmcdCollectorUrl: string;
+  /** Where viewers send CMCD: the relay they watch from, a collector, or both. */
+  cmcdTargets: CmcdTargets;
   onStatus: (status: PublishStatus, error?: string) => void;
 }
 
@@ -102,13 +102,11 @@ export class Publisher {
         await this.#startSource(source, session, catalog, catalogPublisher, namespace);
       }
       if (this.#config.requestCmcd) {
-        catalog.publishTracks = [
-          cmcdPublishTrack(
-            namespace,
-            catalog.tracks.map(t => t.name),
-            this.#config.cmcdCollectorUrl,
-          ),
-        ];
+        catalog.publishTracks = cmcdPublishTracks(
+          namespace,
+          catalog.tracks.map(t => t.name),
+          this.#config.cmcdTargets,
+        );
       }
       catalogPublisher.start(CATALOG_INTERVAL_MS);
       onStatus('publishing');

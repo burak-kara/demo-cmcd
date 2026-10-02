@@ -14,19 +14,20 @@
  * limitations under the License.
  */
 
-import { useState } from 'preact/hooks';
-import type { ComponentChildren } from 'preact';
 import { cn } from '@/lib/utils';
-import type { SourceKind, SourceState, PublishStatus } from '@/types';
+import type { PublishStatus, SourceKind, SourceState } from '@/types';
+import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 import {
+  LuActivity,
   LuCamera,
-  LuMonitor,
-  LuTerminal,
   LuCheck,
   LuCopy,
   LuExternalLink,
-  LuRefreshCw,
   LuLoader,
+  LuMonitor,
+  LuRefreshCw,
+  LuTerminal,
 } from 'react-icons/lu';
 
 const inputCls =
@@ -43,6 +44,11 @@ function Field({ label, children }: { label: string; children: ComponentChildren
       {children}
     </div>
   );
+}
+
+/** Why Go Live is disabled, shown under the field to fix. */
+function Hint({ children }: { children: ComponentChildren }) {
+  return <p className="px-1 text-[11px] text-amber-400">{children}</p>;
 }
 
 function Tooltip({ text, children }: { text: string; children: ComponentChildren }) {
@@ -214,6 +220,58 @@ function WatchUrlRow({ url }: { url: string }) {
   );
 }
 
+// ─── CMCD options ─────────────────────────────────────────────────────────────
+
+/** A checkbox drawn like a source row; `compact` fits two side by side. */
+function OptionButton({
+  checked,
+  onChange,
+  disabled,
+  icon,
+  compact = false,
+  children,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled: boolean;
+  icon?: ComponentChildren;
+  compact?: boolean;
+  children: ComponentChildren;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'flex w-full cursor-pointer items-center rounded-lg text-left text-sm text-neutral-200 transition-all select-none disabled:cursor-not-allowed disabled:opacity-35',
+        compact ? 'gap-2 px-3 py-2' : 'gap-3 px-3 py-2.5',
+        checked
+          ? 'bg-blue-600/10 ring-1 ring-blue-500/30'
+          : cn('hover:bg-neutral-800/60', compact && 'ring-1 ring-neutral-700/80'),
+      )}
+    >
+      <span
+        className={cn(
+          'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+          checked ? 'border-blue-500 bg-blue-500' : 'border-neutral-600 bg-neutral-800/60',
+        )}
+        aria-hidden="true"
+      >
+        {checked && <LuCheck className="h-2.5 w-2.5 text-white" aria-hidden="true" />}
+      </span>
+      {icon && (
+        <span className={cn('shrink-0', checked ? 'text-blue-400' : 'text-neutral-500')}>
+          {icon}
+        </span>
+      )}
+      <span className="flex-1">{children}</span>
+    </button>
+  );
+}
+
 // ─── Re-roll icon ─────────────────────────────────────────────────────────────
 
 function RerollButton({ onClick }: { onClick: () => void }) {
@@ -242,8 +300,14 @@ export interface PublisherPanelProps {
   onTimestampToggle: (kind: SourceKind, embed: boolean) => void;
   requestCmcd: boolean;
   onRequestCmcdChange: (value: boolean) => void;
+  cmcdToRelay: boolean;
+  onCmcdToRelayChange: (value: boolean) => void;
+  cmcdToCollector: boolean;
+  onCmcdToCollectorChange: (value: boolean) => void;
   cmcdCollectorUrl: string;
   onCmcdCollectorUrlChange: (url: string) => void;
+  /** Why the chosen CMCD targets cannot be used; Go Live waits until it is null. */
+  cmcdTargetsError: string | null;
   publishStatus: PublishStatus;
   onPublish: () => void;
   onStop: () => void;
@@ -262,8 +326,13 @@ export function PublisherPanel({
   onTimestampToggle,
   requestCmcd,
   onRequestCmcdChange,
+  cmcdToRelay,
+  onCmcdToRelayChange,
+  cmcdToCollector,
+  onCmcdToCollectorChange,
   cmcdCollectorUrl,
   onCmcdCollectorUrlChange,
+  cmcdTargetsError,
   publishStatus,
   onPublish,
   onStop,
@@ -316,44 +385,65 @@ export function PublisherPanel({
               onTimestampToggle={onTimestampToggle}
             />
           ))}
+          {!hasActiveSource && <Hint>Choose a source to publish</Hint>}
         </div>
       </Field>
 
       {/* CMCD request (draft-wilaw-moq-cmcd-event-timeline) */}
-      <button
-        type="button"
-        disabled={isActive}
-        onClick={() => onRequestCmcdChange(!requestCmcd)}
-        className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1 text-left text-xs text-neutral-400 transition-colors hover:text-neutral-200 disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        <span
-          className={cn(
-            'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors',
-            requestCmcd ? 'border-teal-500 bg-teal-500' : 'border-neutral-600 bg-neutral-800/60',
-          )}
-        >
-          {requestCmcd && <LuCheck className="h-2 w-2 text-white" aria-hidden="true" />}
-        </span>
-        Request CMCD from viewers
-      </button>
-      {requestCmcd && (
-        <Field label="CMCD collector">
-          <input
-            type="url"
-            value={cmcdCollectorUrl}
-            onInput={e => onCmcdCollectorUrlChange((e.target as HTMLInputElement).value)}
-            placeholder="moqt://collector.example.com:4443 (empty: the relay)"
+      <Field label="CMCD">
+        <div className="space-y-2">
+          <OptionButton
+            checked={requestCmcd}
+            onChange={onRequestCmcdChange}
             disabled={isActive}
-            className={inputCls}
-          />
-        </Field>
-      )}
+            icon={<LuActivity className="h-4 w-4" />}
+          >
+            Request from viewers
+          </OptionButton>
+          {requestCmcd && (
+            <>
+              <p className="px-1 text-xs text-neutral-500">Viewers report to</p>
+              {/* One catalog publish track per target: none for the relay, connectionUri for a collector */}
+              <div className="grid grid-cols-2 gap-2">
+                <OptionButton
+                  checked={cmcdToRelay}
+                  onChange={onCmcdToRelayChange}
+                  disabled={isActive}
+                  compact
+                >
+                  Relay
+                </OptionButton>
+                <OptionButton
+                  checked={cmcdToCollector}
+                  onChange={onCmcdToCollectorChange}
+                  disabled={isActive}
+                  compact
+                >
+                  Collector
+                </OptionButton>
+              </div>
+              {cmcdToCollector && (
+                <input
+                  type="url"
+                  aria-label="CMCD collector URL"
+                  value={cmcdCollectorUrl}
+                  onInput={e => onCmcdCollectorUrlChange((e.target as HTMLInputElement).value)}
+                  placeholder="moqt://collector.example.com:4443"
+                  disabled={isActive}
+                  className={inputCls}
+                />
+              )}
+              {cmcdTargetsError && <Hint>{cmcdTargetsError}</Hint>}
+            </>
+          )}
+        </div>
+      </Field>
 
       {/* Go Live / Stop */}
       <button
         type="button"
         onClick={isActive ? onStop : onPublish}
-        disabled={isConnecting || (!isActive && !hasActiveSource)}
+        disabled={isConnecting || (!isActive && (!hasActiveSource || cmcdTargetsError !== null))}
         className={cn(
           'flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
           isActive
