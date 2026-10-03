@@ -18,14 +18,15 @@
 //! track arrives as a PUBLISH; the collector accepts PUBLISH under its namespace prefix,
 //! reads the objects, and refuses every other request.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use moqtail::model::common::reason_phrase::ReasonPhrase;
-use moqtail::model::common::tuple::Tuple;
+use moqtail::model::common::tuple::{Tuple, TupleField};
+use moqtail::model::common::varint::BufVarIntExt;
 use moqtail::model::control::constant::GroupOrder;
 use moqtail::model::control::control_message::ControlMessage;
 use moqtail::model::control::publish::Publish;
@@ -33,9 +34,11 @@ use moqtail::model::control::request_error::RequestError;
 use moqtail::model::control::request_ok::RequestOk;
 use moqtail::model::control::setup::{Setup, SetupSender};
 use moqtail::model::data::datagram::Datagram;
+use moqtail::model::data::padding::PADDING_DATAGRAM_TYPE;
 use moqtail::model::error::{RequestErrorCode, TerminationCode};
 use moqtail::model::parameter::message_parameter::MessageParameter;
 use moqtail::model::parameter::setup_option::SetupOption;
+use moqtail::model::property::track_property::has_unsupported_mandatory;
 use moqtail::transport::connection::{
   TransportConnection, TransportRecvStream, TransportSendStream,
 };
@@ -55,6 +58,13 @@ const ALIAS_WAIT: Duration = Duration::from_millis(500);
 /// How long a track stays known after its request stream ends: a relay sends PUBLISH_DONE
 /// without waiting for the data streams still in flight, so objects may arrive after it.
 const TRACK_LINGER: Duration = Duration::from_secs(5);
+
+/// How many Request IDs of a connection are remembered to detect duplicates.
+const REQUEST_ID_MEMORY: usize = 1024;
+
+/// How long a session whose control stream failed may take to close on its own before the
+/// collector closes it: a peer ending its session can reset the control stream first.
+const CONTROL_CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 static OVERSIZED: LogThrottle = LogThrottle::new();
 static NOT_JSON: LogThrottle = LogThrottle::new();
@@ -83,6 +93,10 @@ pub struct Collector {
 /// A player's CMCD track on this connection, published by the player or pushed by the relay.
 #[derive(Debug)]
 struct Track {
+  /// The full track name, as the PUBLISH gave it.
+  track_namespace: Tuple,
+  track_name: TupleField,
+  /// The namespace and track name as stored.
   namespace: String,
   player: String,
   target: Target,
@@ -92,10 +106,16 @@ struct Track {
 }
 
 impl Track {
-  fn new(namespace: String, player: String, target: Target) -> Self {
+  fn new(publish: &Publish, target: Target) -> Self {
     Self {
-      namespace,
-      player,
+      track_namespace: publish.track_namespace.clone(),
+      track_name: publish.track_name.clone(),
+      namespace: publish
+        .track_namespace
+        .to_utf8_path()
+        .trim_start_matches('/')
+        .to_string(),
+      player: String::from_utf8_lossy(publish.track_name.as_bytes()).into_owned(),
       target,
       ended: AtomicBool::new(false),
     }
@@ -103,6 +123,61 @@ impl Track {
 
   fn is_open(&self) -> bool {
     !self.ended.load(Ordering::Relaxed)
+  }
+
+  /// Whether `publish` names this track.
+  fn is_named_by(&self, publish: &Publish) -> bool {
+    self.track_namespace == publish.track_namespace && self.track_name == publish.track_name
+  }
+}
+
+/// The Request IDs a peer has used on one connection (draft-ietf-moq-transport-18 §10.1):
+/// a client's are even, a server's odd, and none may repeat. Requests travel on separate
+/// streams and may arrive out of order, so the last [`REQUEST_ID_MEMORY`] IDs are kept, and
+/// an ID older than all of them is refused like a duplicate: the peer would have had to
+/// send that many newer requests before it.
+#[derive(Debug)]
+struct RequestIds {
+  /// The low bit of every ID from this peer.
+  parity: u64,
+  seen: BTreeSet<u64>,
+  /// The largest ID forgotten so far.
+  floor: Option<u64>,
+}
+
+impl RequestIds {
+  fn new(peer_is_server: bool) -> Self {
+    Self {
+      parity: u64::from(peer_is_server),
+      seen: BTreeSet::new(),
+      floor: None,
+    }
+  }
+
+  /// Records `id`, or fails with INVALID_REQUEST_ID if the peer may not use it.
+  fn use_id(&mut self, id: u64) -> Result<(), TerminationCode> {
+    if id & 1 != self.parity || self.floor.is_some_and(|floor| id <= floor) || !self.seen.insert(id)
+    {
+      return Err(TerminationCode::InvalidRequestID);
+    }
+    if self.seen.len() > REQUEST_ID_MEMORY {
+      self.floor = self.seen.pop_first();
+    }
+    Ok(())
+  }
+}
+
+/// The Request ID of a message that begins a request stream.
+fn request_id(message: &ControlMessage) -> Option<u64> {
+  match message {
+    ControlMessage::Publish(m) => Some(m.request_id),
+    ControlMessage::Subscribe(m) => Some(m.request_id),
+    ControlMessage::Fetch(m) => Some(m.request_id),
+    ControlMessage::TrackStatus(m) => Some(m.request_id),
+    ControlMessage::PublishNamespace(m) => Some(m.request_id),
+    ControlMessage::SubscribeNamespace(m) => Some(m.request_id),
+    ControlMessage::SubscribeTracks(m) => Some(m.request_id),
+    _ => None,
   }
 }
 
@@ -116,6 +191,7 @@ struct Publications {
   accepted_total: AtomicUsize,
   /// Wakes data streams waiting for an alias.
   added: Notify,
+  request_ids: Mutex<RequestIds>,
 }
 
 /// What to do with a PUBLISH.
@@ -127,21 +203,44 @@ enum Verdict {
   Close(TerminationCode),
 }
 
+/// What the connection already holds that a PUBLISH may conflict with.
+#[derive(Debug, Default, Clone, Copy)]
+struct Conflicts {
+  /// An open publication has the same full track name.
+  same_track: bool,
+  /// An open publication has the same Track Alias.
+  same_alias: bool,
+}
+
 fn judge(
-  namespace: &Tuple,
+  publish: &Publish,
   prefix: &Tuple,
   accepted: usize,
   max_publications: usize,
-  alias_in_use: bool,
+  conflicts: Conflicts,
 ) -> Verdict {
-  if alias_in_use {
+  if conflicts.same_track {
+    // A second subscription to a track (draft-ietf-moq-transport-18 §5.1).
+    return Verdict::Refuse(
+      RequestErrorCode::DuplicateSubscription,
+      "this track is already published on this connection",
+    );
+  }
+  if conflicts.same_alias {
     // A Track Alias already in use closes the session (draft-ietf-moq-transport-18 §3.5).
     return Verdict::Close(TerminationCode::DuplicateTrackAlias);
   }
-  if !namespace.starts_with(prefix) {
+  if !publish.track_namespace.starts_with(prefix) {
     return Verdict::Refuse(
       RequestErrorCode::Unauthorized,
       "this collector accepts CMCD tracks only",
+    );
+  }
+  if has_unsupported_mandatory(&publish.track_properties) {
+    // draft-ietf-moq-transport-18 §2.5.1: none is understood here.
+    return Verdict::Refuse(
+      RequestErrorCode::UnsupportedExtension,
+      "the track has a Mandatory Track Property this collector does not support",
     );
   }
   if accepted >= max_publications {
@@ -154,14 +253,22 @@ fn judge(
 }
 
 impl Publications {
-  fn new(target: Target, limit: PublicationLimit) -> Self {
+  /// `peer_is_server`: whether the peer opened the connection as the server, as the relay
+  /// does when the collector dials it, which decides its Request IDs' parity (§10.1).
+  fn new(target: Target, limit: PublicationLimit, peer_is_server: bool) -> Self {
     Self {
       target,
       limit,
       tracks: Mutex::default(),
       accepted_total: AtomicUsize::new(0),
       added: Notify::new(),
+      request_ids: Mutex::new(RequestIds::new(peer_is_server)),
     }
+  }
+
+  /// Records a Request ID of the peer, or fails with the code to close the session with.
+  fn use_request_id(&self, id: u64) -> Result<(), TerminationCode> {
+    self.request_ids.lock().unwrap().use_id(id)
   }
 
   /// Judges `publish` and, if it is accepted, registers its track under its alias.
@@ -171,26 +278,18 @@ impl Publications {
       PublicationLimit::Lifetime(max) => (self.accepted_total.load(Ordering::Relaxed), max),
       PublicationLimit::Open(max) => (tracks.values().filter(|t| t.is_open()).count(), max),
     };
-    let verdict = judge(
-      &publish.track_namespace,
-      &collector.prefix,
-      counted,
-      max,
-      tracks
+    let conflicts = Conflicts {
+      same_track: tracks
+        .values()
+        .any(|track| track.is_open() && track.is_named_by(publish)),
+      same_alias: tracks
         .get(&publish.track_alias)
         .is_some_and(|track| track.is_open()),
-    );
+    };
+    let verdict = judge(publish, &collector.prefix, counted, max, conflicts);
     if verdict == Verdict::Accept {
       self.accepted_total.fetch_add(1, Ordering::Relaxed);
-      let track = Track::new(
-        publish
-          .track_namespace
-          .to_utf8_path()
-          .trim_start_matches('/')
-          .to_string(),
-        String::from_utf8_lossy(publish.track_name.as_bytes()).into_owned(),
-        self.target,
-      );
+      let track = Track::new(publish, self.target);
       tracks.insert(publish.track_alias, Arc::new(track));
       drop(tracks);
       self.added.notify_waiters();
@@ -246,21 +345,24 @@ pub async fn serve(connection: TransportConnection, collector: Arc<Collector>) {
     }
   };
   info!(%remote, transport = %connection.kind(), "player connected");
-  tokio::spawn(read_control(control));
+  tokio::spawn(read_control(control, connection.clone()));
   let limit = PublicationLimit::Lifetime(collector.max_publications);
-  serve_publications(&connection, collector, Target::Collector, limit).await;
+  // Players connect to the collector: they are the clients.
+  serve_publications(&connection, collector, Target::Collector, limit, false).await;
   info!(%remote, "player disconnected");
 }
 
 /// Accepts the PUBLISH requests and reads the objects of a set-up connection until it
-/// closes. `target` is the route of every track on it.
+/// closes. `target` is the route of every track on it; `peer_is_server` says which side the
+/// peer is (see [`Publications::new`]).
 pub async fn serve_publications(
   connection: &TransportConnection,
   collector: Arc<Collector>,
   target: Target,
   limit: PublicationLimit,
+  peer_is_server: bool,
 ) {
-  let publications = Arc::new(Publications::new(target, limit));
+  let publications = Arc::new(Publications::new(target, limit, peer_is_server));
   loop {
     tokio::select! {
       stream = connection.accept_bi() => match stream {
@@ -282,7 +384,13 @@ pub async fn serve_publications(
         Err(_) => break,
       },
       datagram = connection.receive_datagram() => match datagram {
-        Ok(bytes) => handle_datagram(bytes, &collector, &publications),
+        Ok(bytes) => {
+          if let Err(code) = handle_datagram(bytes, &collector, &publications) {
+            warn!(remote = %connection.remote_address(), ?code, "malformed datagram closes the session");
+            close(connection, code, "malformed datagram");
+            break;
+          }
+        }
         Err(_) => break,
       },
     }
@@ -310,11 +418,43 @@ async fn setup(connection: &TransportConnection) -> Result<ControlStreamHandler,
   Ok(control)
 }
 
-/// Reads the control stream until the peer closes it. Nothing a player or a relay may
-/// send there needs an answer from a collector.
-pub async fn read_control(mut control: ControlStreamHandler) {
-  while let Ok(message) = control.next_message().await {
-    debug!(message = ?message.get_type(), "control message ignored");
+/// Reads the control stream for the life of `connection`. After SETUP only GOAWAY may come
+/// on it (draft-ietf-moq-transport-18 §10, Table 5); anything else, a malformed message, or
+/// the stream closing while the session lives (§3.3) closes the session.
+pub async fn read_control(mut control: ControlStreamHandler, connection: TransportConnection) {
+  loop {
+    match control.next_message().await {
+      Ok(ControlMessage::Goaway(_)) => debug!("GOAWAY ignored"),
+      Ok(other) => {
+        warn!(remote = %connection.remote_address(), message = ?other.get_type(), "unexpected message on the control stream");
+        close(
+          &connection,
+          TerminationCode::ProtocolViolation,
+          "unexpected message on the control stream",
+        );
+        return;
+      }
+      // The connection is gone.
+      Err(TerminationCode::NoError) => return,
+      Err(code) => {
+        // A peer ending its session may reset the control stream first.
+        if tokio::time::timeout(CONTROL_CLOSE_GRACE, connection.closed())
+          .await
+          .is_ok()
+        {
+          return;
+        }
+        // The library reports a reset as INTERNAL_ERROR; a control stream that ends while the
+        // session lives is a PROTOCOL_VIOLATION (§3.3).
+        let code = match code {
+          TerminationCode::InternalError => TerminationCode::ProtocolViolation,
+          other => other,
+        };
+        warn!(remote = %connection.remote_address(), ?code, "control stream failed");
+        close(&connection, code, "control stream failed");
+        return;
+      }
+    }
   }
 }
 
@@ -352,6 +492,13 @@ async fn handle_request(
     );
     return;
   }
+  if let Some(id) = request_id(&first)
+    && let Err(code) = publications.use_request_id(id)
+  {
+    warn!(remote = %connection.remote_address(), id, "invalid Request ID closes the session");
+    close(&connection, code, "invalid Request ID");
+    return;
+  }
   let ControlMessage::Publish(publish) = first else {
     refuse(
       &mut stream,
@@ -378,9 +525,14 @@ async fn handle_request(
       return;
     }
   }
-  info!(namespace, alias, "CMCD publication accepted");
+  info!(
+    namespace,
+    alias,
+    request_id = publish.request_id,
+    "CMCD publication accepted"
+  );
 
-  serve_publication(&mut stream, namespace, alias).await;
+  serve_publication(&mut stream, &connection, &publications, namespace, alias).await;
   if let Some(track) = publications.end(alias) {
     tokio::time::sleep(TRACK_LINGER).await;
     publications.release(alias, &track);
@@ -389,8 +541,14 @@ async fn handle_request(
 
 /// Answers an accepted PUBLISH, then reads its request stream until the publisher
 /// closes it after PUBLISH_DONE.
-async fn serve_publication(stream: &mut ControlStreamHandler, namespace: &str, alias: u64) {
-  // Forward = 1, or the player would send nothing.
+async fn serve_publication(
+  stream: &mut ControlStreamHandler,
+  connection: &TransportConnection,
+  publications: &Publications,
+  namespace: &str,
+  alias: u64,
+) {
+  // FORWARD 1 is also the default when omitted (draft-ietf-moq-transport-18 §10.2.12).
   let ok = RequestOk::new(vec![
     MessageParameter::new_forward(true),
     MessageParameter::new_group_order(GroupOrder::Ascending),
@@ -412,7 +570,26 @@ async fn serve_publication(stream: &mut ControlStreamHandler, namespace: &str, a
         streams = done.stream_count,
         "CMCD publication ended"
       ),
-      other => debug!(namespace, alias, message = ?other.get_type(), "ignored"),
+      ControlMessage::RequestUpdate(update) => {
+        // It consumes a Request ID (§10.1). The collector does not answer it yet.
+        if let Err(code) = publications.use_request_id(update.request_id) {
+          warn!(remote = %connection.remote_address(), id = update.request_id, "invalid Request ID closes the session");
+          close(connection, code, "invalid Request ID");
+          return;
+        }
+        debug!(namespace, alias, "REQUEST_UPDATE ignored");
+      }
+      ControlMessage::Goaway(_) => debug!(namespace, alias, "GOAWAY ignored"),
+      other => {
+        // No control message may be ignored (§10); none other belongs on this stream.
+        warn!(namespace, alias, message = ?other.get_type(), "unexpected message on a PUBLISH stream");
+        close(
+          connection,
+          TerminationCode::ProtocolViolation,
+          "unexpected message on a PUBLISH stream",
+        );
+        return;
+      }
     }
   }
   stream.finish().await;
@@ -460,12 +637,26 @@ async fn handle_data_stream(
   }
 }
 
-fn handle_datagram(mut bytes: Bytes, collector: &Collector, publications: &Publications) {
+/// Stores a datagram's object. A padding datagram is discarded (draft-ietf-moq-transport-18
+/// §11.5.2); a datagram that does not parse closes the session (§11).
+fn handle_datagram(
+  mut bytes: Bytes,
+  collector: &Collector,
+  publications: &Publications,
+) -> Result<(), TerminationCode> {
+  // The pinned library does not know the padding type.
+  if bytes
+    .clone()
+    .get_vi()
+    .is_ok_and(|kind| kind == PADDING_DATAGRAM_TYPE)
+  {
+    return Ok(());
+  }
   let datagram = match Datagram::deserialize(&mut bytes) {
     Ok(datagram) => datagram,
     Err(e) => {
-      debug!("malformed datagram ignored: {e:?}");
-      return;
+      debug!("malformed datagram: {e:?}");
+      return Err(TerminationCode::ProtocolViolation);
     }
   };
   match publications.get(datagram.track_alias) {
@@ -480,6 +671,7 @@ fn handle_datagram(mut bytes: Bytes, collector: &Collector, publications: &Publi
       "datagram for a track alias no PUBLISH named, ignored"
     ),
   }
+  Ok(())
 }
 
 /// Parses one Event Timeline object and queues its records. Reports come from untrusted
@@ -547,22 +739,41 @@ fn ingest(sink: &Sink, track: &Track, group: u64, payload: Option<&[u8]>) {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use moqtail::model::common::tuple::TupleField;
+  use moqtail::model::common::pair::KeyValuePair;
+  use moqtail::model::common::varint::BufMutVarIntExt;
+  use moqtail::model::property::track_property::TrackProperty;
 
-  fn judge_for(namespace: &str, accepted: usize, alias_in_use: bool) -> Verdict {
+  fn publish_in(
+    namespace: &str,
+    name: &str,
+    alias: u64,
+    properties: Vec<TrackProperty>,
+  ) -> Publish {
+    Publish::new(
+      alias,
+      Tuple::from_utf8_path(namespace),
+      TupleField::from_utf8(name),
+      alias,
+      vec![],
+      properties,
+    )
+  }
+
+  fn judge_for(namespace: &str, accepted: usize, conflicts: Conflicts) -> Verdict {
     judge(
-      &Tuple::from_utf8_path(namespace),
+      &publish_in(namespace, "p", 1, vec![]),
       &Tuple::from_utf8_path("cmcd"),
       accepted,
       2,
-      alias_in_use,
+      conflicts,
     )
   }
 
   #[test]
   fn accepts_tracks_under_the_prefix() {
-    assert_eq!(judge_for("cmcd/moqtail/red-fox", 0, false), Verdict::Accept);
-    assert_eq!(judge_for("cmcd", 1, false), Verdict::Accept);
+    let none = Conflicts::default();
+    assert_eq!(judge_for("cmcd/moqtail/red-fox", 0, none), Verdict::Accept);
+    assert_eq!(judge_for("cmcd", 1, none), Verdict::Accept);
   }
 
   #[test]
@@ -570,7 +781,7 @@ mod tests {
     for namespace in ["moqtail/red-fox", "cmcdx/a", ""] {
       assert!(
         matches!(
-          judge_for(namespace, 0, false),
+          judge_for(namespace, 0, Conflicts::default()),
           Verdict::Refuse(RequestErrorCode::Unauthorized, _)
         ),
         "{namespace:?}"
@@ -581,17 +792,99 @@ mod tests {
   #[test]
   fn refuses_publications_beyond_the_cap() {
     assert!(matches!(
-      judge_for("cmcd/a", 2, false),
+      judge_for("cmcd/a", 2, Conflicts::default()),
       Verdict::Refuse(RequestErrorCode::ExcessiveLoad, _)
     ));
   }
 
   #[test]
   fn closes_the_session_on_a_duplicate_alias() {
+    let conflicts = Conflicts {
+      same_alias: true,
+      ..Conflicts::default()
+    };
     assert_eq!(
-      judge_for("cmcd/a", 0, true),
+      judge_for("cmcd/a", 0, conflicts),
       Verdict::Close(TerminationCode::DuplicateTrackAlias)
     );
+  }
+
+  #[test]
+  fn refuses_a_second_publication_of_a_track() {
+    // Whatever its alias: a second subscription to the track is refused, not the session.
+    for same_alias in [false, true] {
+      let conflicts = Conflicts {
+        same_track: true,
+        same_alias,
+      };
+      assert!(matches!(
+        judge_for("cmcd/a", 0, conflicts),
+        Verdict::Refuse(RequestErrorCode::DuplicateSubscription, _)
+      ));
+    }
+  }
+
+  #[test]
+  fn refuses_a_track_with_a_mandatory_property() {
+    let mandatory = TrackProperty::UnknownMandatory {
+      kvp: KeyValuePair::try_new_varint(0x4000, 1).unwrap(),
+    };
+    let optional = TrackProperty::Unknown {
+      kvp: KeyValuePair::try_new_varint(0x3000, 1).unwrap(),
+    };
+    let verdict = |properties| {
+      judge(
+        &publish_in("cmcd/a", "p", 1, properties),
+        &Tuple::from_utf8_path("cmcd"),
+        0,
+        2,
+        Conflicts::default(),
+      )
+    };
+    assert!(matches!(
+      verdict(vec![mandatory]),
+      Verdict::Refuse(RequestErrorCode::UnsupportedExtension, _)
+    ));
+    assert_eq!(verdict(vec![optional]), Verdict::Accept);
+  }
+
+  #[test]
+  fn request_ids_have_the_peers_parity() {
+    let mut from_client = RequestIds::new(false);
+    assert_eq!(from_client.use_id(0), Ok(()));
+    assert_eq!(
+      from_client.use_id(1),
+      Err(TerminationCode::InvalidRequestID)
+    );
+    let mut from_server = RequestIds::new(true);
+    assert_eq!(from_server.use_id(1), Ok(()));
+    assert_eq!(
+      from_server.use_id(4),
+      Err(TerminationCode::InvalidRequestID)
+    );
+  }
+
+  #[test]
+  fn request_ids_may_arrive_out_of_order_but_never_twice() {
+    let mut ids = RequestIds::new(true);
+    // The pinned relay numbers requests across all its sessions: one session sees gaps.
+    for id in [7, 3, 41] {
+      assert_eq!(ids.use_id(id), Ok(()), "{id}");
+    }
+    assert_eq!(ids.use_id(3), Err(TerminationCode::InvalidRequestID));
+  }
+
+  #[test]
+  fn request_ids_older_than_the_memory_are_refused() {
+    let mut ids = RequestIds::new(false);
+    let ids_used = (0..=REQUEST_ID_MEMORY as u64).map(|n| 2 + 2 * n);
+    for id in ids_used {
+      assert_eq!(ids.use_id(id), Ok(()));
+    }
+    // 2 was forgotten: it, and the never-seen 0 below it, are refused.
+    assert_eq!(ids.use_id(2), Err(TerminationCode::InvalidRequestID));
+    assert_eq!(ids.use_id(0), Err(TerminationCode::InvalidRequestID));
+    assert_eq!(ids.seen.len(), REQUEST_ID_MEMORY);
   }
 
   fn collector() -> Collector {
@@ -604,14 +897,7 @@ mod tests {
   }
 
   fn publish(alias: u64) -> Publish {
-    Publish::new(
-      alias,
-      Tuple::from_utf8_path("cmcd/a"),
-      TupleField::from_utf8(&format!("player-{alias}")),
-      alias,
-      vec![],
-      vec![],
-    )
+    publish_in("cmcd/a", &format!("player-{alias}"), alias, vec![])
   }
 
   fn is_refused(verdict: Verdict) -> bool {
@@ -621,7 +907,7 @@ mod tests {
   #[test]
   fn an_open_limit_counts_the_publications_not_yet_released() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
     assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
     assert_eq!(publications.admit(&publish(2), &collector), Verdict::Accept);
     assert!(is_refused(publications.admit(&publish(3), &collector)));
@@ -633,7 +919,7 @@ mod tests {
   #[test]
   fn a_lifetime_limit_counts_released_publications_too() {
     let collector = collector();
-    let publications = Publications::new(Target::Collector, PublicationLimit::Lifetime(2));
+    let publications = Publications::new(Target::Collector, PublicationLimit::Lifetime(2), false);
     publications.admit(&publish(1), &collector);
     publications.admit(&publish(2), &collector);
     let track = publications.end(1).unwrap();
@@ -644,22 +930,85 @@ mod tests {
   #[test]
   fn a_released_alias_can_be_used_again() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
     publications.admit(&publish(1), &collector);
     let track = publications.end(1).unwrap();
     publications.release(1, &track);
     assert!(publications.get(1).is_none());
     assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
+    // Another track under the alias in use.
     assert_eq!(
-      publications.admit(&publish(1), &collector),
+      publications.admit(&publish_in("cmcd/a", "other", 1, vec![]), &collector),
       Verdict::Close(TerminationCode::DuplicateTrackAlias)
+    );
+  }
+
+  #[test]
+  fn a_track_published_twice_is_refused_until_the_first_ends() {
+    let collector = collector();
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(4), true);
+    let first = publish_in("cmcd/a", "p", 1, vec![]);
+    let again = publish_in("cmcd/a", "p", 2, vec![]);
+    assert_eq!(publications.admit(&first, &collector), Verdict::Accept);
+    assert!(matches!(
+      publications.admit(&again, &collector),
+      Verdict::Refuse(RequestErrorCode::DuplicateSubscription, _)
+    ));
+    publications.end(1).unwrap();
+    assert_eq!(publications.admit(&again, &collector), Verdict::Accept);
+  }
+
+  #[test]
+  fn a_track_is_named_by_its_namespace_and_name() {
+    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), Target::Relay);
+    assert!(track.is_named_by(&publish_in("cmcd/a", "p", 2, vec![])));
+    assert!(!track.is_named_by(&publish_in("cmcd/b", "p", 1, vec![])));
+    assert!(!track.is_named_by(&publish_in("cmcd/a", "q", 1, vec![])));
+  }
+
+  #[test]
+  fn a_malformed_datagram_is_a_protocol_violation() {
+    let collector = collector();
+    let publications = Publications::new(Target::Collector, PublicationLimit::Open(2), false);
+    assert_eq!(
+      handle_datagram(Bytes::from_static(&[0xff, 0xff]), &collector, &publications),
+      Err(TerminationCode::ProtocolViolation)
+    );
+  }
+
+  #[test]
+  fn a_padding_datagram_is_discarded() {
+    let collector = collector();
+    let publications = Publications::new(Target::Collector, PublicationLimit::Open(2), false);
+    let mut padding = bytes::BytesMut::new();
+    padding.put_vi(PADDING_DATAGRAM_TYPE).unwrap();
+    padding.extend_from_slice(&[0, 0, 0]);
+    assert_eq!(
+      handle_datagram(padding.freeze(), &collector, &publications),
+      Ok(())
+    );
+  }
+
+  #[test]
+  fn the_relay_route_expects_odd_request_ids() {
+    let relay = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
+    assert_eq!(relay.use_request_id(1), Ok(()));
+    assert_eq!(
+      relay.use_request_id(0),
+      Err(TerminationCode::InvalidRequestID)
+    );
+    let player = Publications::new(Target::Collector, PublicationLimit::Lifetime(2), false);
+    assert_eq!(player.use_request_id(0), Ok(()));
+    assert_eq!(
+      player.use_request_id(0),
+      Err(TerminationCode::InvalidRequestID)
     );
   }
 
   #[test]
   fn an_ended_publication_frees_its_alias_while_it_lingers() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2));
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
     publications.admit(&publish(1), &collector);
     let ended = publications.end(1).unwrap();
     // The relay pushes the track again under the same alias before the linger is over.
@@ -674,6 +1023,7 @@ mod tests {
     let publications = Arc::new(Publications::new(
       Target::Collector,
       PublicationLimit::Open(2),
+      false,
     ));
     let waiting = {
       let publications = publications.clone();
@@ -683,8 +1033,7 @@ mod tests {
     publications.tracks.lock().unwrap().insert(
       7,
       Arc::new(Track::new(
-        "cmcd/a".to_string(),
-        "p".to_string(),
+        &publish_in("cmcd/a", "p", 7, vec![]),
         Target::Collector,
       )),
     );
@@ -694,14 +1043,14 @@ mod tests {
 
   #[tokio::test]
   async fn gives_up_on_an_alias_no_publish_names() {
-    let publications = Publications::new(Target::Collector, PublicationLimit::Open(2));
+    let publications = Publications::new(Target::Collector, PublicationLimit::Open(2), false);
     assert!(publications.resolve(7).await.is_none());
   }
 
   #[tokio::test]
   async fn queues_the_records_of_an_object() {
     let (sink, mut rows) = Sink::new(8);
-    let track = Track::new("cmcd/a".to_string(), "p".to_string(), Target::Relay);
+    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), Target::Relay);
     let payload = br#"[{"t":1,"data":{"v":2,"e":"t"}},{"t":2,"data":{"v":1}}]"#;
     ingest(&sink, &track, 3, Some(payload));
     ingest(&sink, &track, 4, Some(b"not json"));

@@ -36,7 +36,7 @@ use tracing::{debug, info, warn};
 use wtransport::quinn::{self, TransportConfig};
 use wtransport::tls;
 
-use crate::config::RelayUrl;
+use crate::config::{RelayUrl, uni_stream_limit};
 use crate::record::Target;
 use crate::session::{self, Collector, PublicationLimit};
 
@@ -72,10 +72,11 @@ pub async fn run(
           let limit = PublicationLimit::Open(limit);
           let reason = tokio::select! {
             _ = stop.changed() => {
-              connection.close(0, b"collector shutting down");
+              connection.close(TerminationCode::NoError.to_u32(), b"collector shutting down");
               return;
             }
-            _ = session::serve_publications(&connection, collector.clone(), Target::Relay, limit) => {
+            // The collector dialed the relay: the relay is the server.
+            _ = session::serve_publications(&connection, collector.clone(), Target::Relay, limit, true) => {
               "connection closed".to_string()
             }
             reason = watch_subscription(subscription) => {
@@ -124,7 +125,8 @@ fn subscribe_tracks(prefix: Tuple) -> ControlMessage {
 /// Connects, exchanges SETUP and subscribes. Returns the connection and the
 /// subscription's request stream, which must stay open for the subscription to live.
 /// A connection that does not get that far is closed: its streams would otherwise keep
-/// it open, and every retry would leave one behind.
+/// it open, and every retry would leave one behind. A protocol error closes it with its
+/// code (a [`TerminationCode`] at the root of the error), anything else with NO_ERROR.
 async fn subscribe(
   url: &RelayUrl,
   prefix: &Tuple,
@@ -133,14 +135,25 @@ async fn subscribe(
   let connection = connect(url, limit).await?;
   match setup_and_subscribe(&connection, url, prefix).await {
     Ok((control, request)) => {
-      tokio::spawn(session::read_control(control));
+      tokio::spawn(session::read_control(control, connection.clone()));
       Ok((connection, request))
     }
     Err(e) => {
-      connection.close(TerminationCode::NoError.to_u32(), b"subscription failed");
+      connection.close(close_code(&e).to_u32(), b"subscription failed");
       Err(e)
     }
   }
+}
+
+/// The code to close a failed attempt's connection with: the protocol error at the root of
+/// `error`, or NO_ERROR when the attempt just failed. The library reports a stream reset, a
+/// relay cancelling the request (§3.3.2), as INTERNAL_ERROR: that is no error of either side.
+fn close_code(error: &anyhow::Error) -> TerminationCode {
+  error
+    .downcast_ref::<TerminationCode>()
+    .copied()
+    .filter(|code| *code != TerminationCode::InternalError)
+    .unwrap_or(TerminationCode::NoError)
 }
 
 /// SETUP, then SUBSCRIBE_TRACKS for `prefix`. Returns the control stream and the
@@ -164,8 +177,14 @@ async fn setup_and_subscribe(
       e.error_code,
       e.reason_phrase
     ),
-    Ok(other) => bail!("SUBSCRIBE_TRACKS answered with {:?}", other.get_type()),
-    Err(e) => bail!("SUBSCRIBE_TRACKS unanswered: {e:?}"),
+    // draft-ietf-moq-transport-18 §10.19.
+    Ok(other) => Err(
+      anyhow::Error::new(TerminationCode::ProtocolViolation).context(format!(
+        "SUBSCRIBE_TRACKS answered with {:?}",
+        other.get_type()
+      )),
+    ),
+    Err(code) => Err(anyhow::Error::new(code).context("SUBSCRIBE_TRACKS unanswered")),
   }
 }
 
@@ -184,7 +203,8 @@ async fn watch_subscription(mut request: ControlStreamHandler) -> String {
 }
 
 /// A raw QUIC connection to the relay. Its ALPN is the MOQT version, as the relay
-/// expects of raw QUIC, and it accepts `limit` request streams: one per pushed PUBLISH.
+/// expects of raw QUIC, and it accepts `limit` request streams (one per pushed PUBLISH) and
+/// the data streams of as many publications.
 async fn connect(url: &RelayUrl, limit: usize) -> Result<TransportConnection> {
   let mut tls_config =
     tls::client::build_default_tls_config(Arc::new(tls::build_native_cert_store()), None);
@@ -199,6 +219,7 @@ async fn connect(url: &RelayUrl, limit: usize) -> Result<TransportConnection> {
   transport.keep_alive_interval(Some(Duration::from_secs(3)));
   transport.max_idle_timeout(Some(Duration::from_secs(10).try_into()?));
   transport.max_concurrent_bidi_streams(quinn::VarInt::from_u64(limit as u64)?);
+  transport.max_concurrent_uni_streams(uni_stream_limit(limit as u64)?);
   let mut client_config = quinn::ClientConfig::new(Arc::new(crypto));
   client_config.transport_config(Arc::new(transport));
 
@@ -244,10 +265,10 @@ async fn setup(connection: &TransportConnection, url: &RelayUrl) -> Result<Contr
   let server_setup = control
     .read_setup()
     .await
-    .map_err(|code| anyhow!("no SETUP from the relay: {code:?}"))?;
+    .map_err(|code| anyhow::Error::new(code).context("no SETUP from the relay"))?;
   server_setup
     .validate_incoming(SetupSender::Server, connection.kind())
-    .map_err(|code| anyhow!("invalid SETUP from the relay: {code:?}"))?;
+    .map_err(|code| anyhow::Error::new(code).context("invalid SETUP from the relay"))?;
   Ok(control)
 }
 
@@ -275,6 +296,130 @@ mod tests {
   fn starts_over_after_a_long_connection() {
     let delay = next_delay(Some(Duration::from_secs(30)), Duration::from_secs(60));
     assert_eq!(delay, Duration::from_secs(1));
+  }
+
+  #[test]
+  fn closes_with_the_protocol_error_that_failed_the_attempt() {
+    let violation = anyhow::Error::new(TerminationCode::ProtocolViolation).context("answered");
+    assert_eq!(close_code(&violation), TerminationCode::ProtocolViolation);
+    assert_eq!(close_code(&anyhow!("timed out")), TerminationCode::NoError);
+    let reset = anyhow::Error::new(TerminationCode::InternalError).context("unanswered");
+    assert_eq!(close_code(&reset), TerminationCode::NoError);
+  }
+
+  /// More open CMCD tracks than QUIC's default of 100 concurrent unidirectional streams
+  /// reach the collector over its one relay connection. Needs a relay:
+  /// `CMCD_TEST_RELAY_URL=moqt://127.0.0.1:4433 cargo test -p cmcd-collector -- --ignored relay_route`.
+  #[tokio::test]
+  #[ignore = "needs a relay"]
+  async fn relay_route_carries_more_open_tracks_than_the_quic_default() {
+    use crate::config::parse_relay_url;
+    use crate::sink::Sink;
+    use moqtail::model::common::location::Location;
+    use moqtail::model::common::tuple::TupleField;
+    use moqtail::model::control::publish::Publish;
+    use moqtail::model::data::constant::{ObjectForwardingPreference, ObjectStatus};
+    use moqtail::model::data::object::Object;
+    use moqtail::model::data::subgroup_header::SubgroupHeader;
+    use moqtail::transport::data_stream_handler::{HeaderInfo, SendDataStream};
+    use std::collections::HashSet;
+    use tokio::sync::Mutex;
+
+    const TRACKS: u64 = 150;
+    let url =
+      parse_relay_url(&std::env::var("CMCD_TEST_RELAY_URL").expect("CMCD_TEST_RELAY_URL")).unwrap();
+    let namespace = format!("cmcd/relay/load-{}", std::process::id());
+
+    // The collector side, as `main` runs it.
+    let (sink, mut rows) = Sink::new(4 * TRACKS as usize);
+    let collector = Arc::new(Collector {
+      prefix: Tuple::from_utf8_path("cmcd"),
+      max_publications: 8,
+      sink,
+    });
+    let (stop, stopped) = watch::channel(());
+    let subscriber = tokio::spawn(run(url.clone(), collector, 4096, stopped));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Players reporting through the relay, 50 per connection: each track keeps its data
+    // stream open, as a player does until its next report starts a new group.
+    const PER_CONNECTION: u64 = 50;
+    let mut connections = vec![];
+    let mut held = vec![];
+    let publishing = async {
+      for i in 0..TRACKS {
+        if i % PER_CONNECTION == 0 {
+          let connection = connect(&url, 16).await.unwrap();
+          let control = setup(&connection, &url).await.unwrap();
+          connections.push((connection, control));
+        }
+        let connection = &connections.last().unwrap().0;
+        let alias = i % PER_CONNECTION + 1;
+        let (send, recv) = connection.open_bi().await.unwrap();
+        let mut request = ControlStreamHandler::new(send, recv);
+        let publish = Publish::new(
+          2 * (i % PER_CONNECTION),
+          Tuple::from_utf8_path(&namespace),
+          TupleField::from_utf8(&format!("p{i}")),
+          alias,
+          vec![],
+          vec![],
+        );
+        request
+          .send(&ControlMessage::Publish(Box::new(publish)))
+          .await
+          .unwrap();
+        let answer = request.next_message().await.unwrap();
+        assert!(
+          matches!(answer, ControlMessage::RequestOk(_)),
+          "PUBLISH {i}: {:?}",
+          answer.get_type()
+        );
+
+        let header = SubgroupHeader::new_with_explicit_id(alias, 0, 0, Some(0), false, false, true);
+        let stream = Arc::new(Mutex::new(connection.open_uni().await.unwrap()));
+        let mut data = SendDataStream::new(stream, HeaderInfo::Subgroup { header })
+          .await
+          .unwrap();
+        let report = format!(r#"[{{"t":1,"data":{{"v":2,"e":"t","sid":"p{i}"}}}}]"#);
+        let object = Object {
+          track_alias: alias,
+          location: Location::new(0, 0),
+          publisher_priority: 0,
+          forwarding_preference: ObjectForwardingPreference::Subgroup,
+          subgroup_id: Some(0),
+          status: ObjectStatus::Normal,
+          properties: None,
+          payload: Some(Bytes::from(report)),
+        };
+        data.send_object(&object, None).await.unwrap();
+        held.push((request, data));
+      }
+    };
+    tokio::time::timeout(Duration::from_secs(30), publishing)
+      .await
+      .expect("publishing the tracks timed out");
+
+    let mut players = HashSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while players.len() < TRACKS as usize {
+      match tokio::time::timeout_at(deadline, rows.recv()).await {
+        Ok(Some(row)) => {
+          players.insert(row.player);
+        }
+        _ => break,
+      }
+    }
+    stop.send(()).unwrap();
+    let _ = subscriber.await;
+    for (connection, _) in &connections {
+      connection.close(TerminationCode::NoError.to_u32(), b"done");
+    }
+    assert_eq!(
+      players.len(),
+      TRACKS as usize,
+      "tracks whose report reached the collector"
+    );
   }
 
   #[test]

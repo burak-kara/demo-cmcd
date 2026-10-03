@@ -40,8 +40,30 @@ On either route, the collector:
 
 - completes SETUP (as the server for a player, as the client for a relay);
 - answers a PUBLISH under its namespace prefix with PUBLISH_OK (forward = 1);
-- reads the track's objects from subgroup streams and datagrams;
+- reads the track's objects from subgroup streams and datagrams, and discards padding datagrams (draft-ietf-moq-transport-18 §11.5.2);
 - refuses every other request.
+
+It refuses a PUBLISH with REQUEST_ERROR when:
+
+| Code                     | When                                                                 |
+| ------------------------ | -------------------------------------------------------------------- |
+| `UNAUTHORIZED`           | the namespace is outside `--namespace-prefix`                        |
+| `DUPLICATE_SUBSCRIPTION` | the connection already has an open publication of that track (§5.1)  |
+| `UNSUPPORTED_EXTENSION`  | the PUBLISH carries a Mandatory Track Property (§2.5.1)              |
+| `EXCESSIVE_LOAD`         | the connection is at its publication limit (see [Options](#options)) |
+
+It closes the session when the peer breaks the protocol:
+
+- `INVALID_REQUEST_ID`: a Request ID of the wrong parity or used before (§10.1). A player's are even, the relay's odd.
+- `DUPLICATE_TRACK_ALIAS`: a PUBLISH reuses the alias of another open track.
+- `PROTOCOL_VIOLATION`, for any of:
+  - a request stream that does not begin with a request;
+  - a message other than GOAWAY on the control stream;
+  - a message other than PUBLISH_DONE, REQUEST_UPDATE or GOAWAY on a PUBLISH stream;
+  - a malformed datagram;
+  - a control stream that ends while the connection stays open (after 1 s, as a peer ending its session may reset the stream first).
+
+Malformed messages on request streams, and malformed data streams, are read as an ordinary end. The pinned library reports them that way.
 
 Each object is an Event Timeline document. Its records are checked the way `packages/cmcd` checks them: both are tested against `dev/conformance/cmcd/records.json`. Records that pass are written to ClickHouse in batches.
 
@@ -270,15 +292,16 @@ The collector creates the table only if it does not exist, so a change to `schem
 
 ## Troubleshooting
 
-| Symptom                                                                       | Cause and fix                                                                                                                                                                  |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The collector exits with `applying the schema on http://localhost:8123`       | ClickHouse is not running, or the password differs. Start the compose stack, and use the same `CMCD_CLICKHOUSE_PASSWORD` for both.                                             |
-| The collector exits with `starting the QUIC endpoint`                         | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port. |
-| The Watch tab shows the CMCD target as failed, and the collector logs nothing | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.       |
-| The collector logs `PUBLISH refused: this collector accepts CMCD tracks only` | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                         |
-| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                   | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                           |
-| The collector logs `ClickHouse writer is behind, CMCD records dropped`        | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                     |
-| Grafana panels show "No data"                                                 | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                 |
+| Symptom                                                                                                                                                   | Cause and fix                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The collector exits with `applying the schema on http://localhost:8123`                                                                                   | ClickHouse is not running, or the password differs. Start the compose stack, and use the same `CMCD_CLICKHOUSE_PASSWORD` for both.                                                |
+| The collector exits with `starting the QUIC endpoint`                                                                                                     | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port.    |
+| The Watch tab shows the CMCD target as failed, and the collector logs nothing                                                                             | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.          |
+| The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                            |
+| The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-18, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-18. |
+| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                              |
+| The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                        |
+| Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                    |
 
 ## Limits
 
@@ -286,6 +309,8 @@ Reports come from untrusted players.
 
 - A payload over 64 KiB is not parsed or stored. It is still read in full first: `moqtail-rs` has no object size limit yet.
 - A data stream for a track alias that no PUBLISH named is read to its end and dropped. A track stays known for 5 s after its PUBLISH request ends, for objects still in flight; its alias is free again at once.
+- A connection may open up to two data streams per publication at once (a group's stream can still be open when the next group's starts), plus its control streams. The relay connection counts `--relay-max-publications` publications. QUIC's default of 100 streams would let only 99 viewers report through the relay at a time.
+- The collector remembers the last 1024 Request IDs of a connection. An older ID is refused as if it were a duplicate.
 - On the relay route, reports the relay received while the collector was not subscribed are not pushed later: a collector restart loses the reports made meanwhile.
 - Rows are queued (8192) and written in batches of up to 10 000 rows, or once a second. When ClickHouse falls behind, new rows are dropped rather than held. A batch that fails to write is lost.
 - Repeated problems (oversized or non-JSON payloads, dropped rows, write failures) are logged at most once every 10 seconds per kind, with the count since the previous line, so a noisy player cannot flood the log.
@@ -315,11 +340,17 @@ Run the tests:
 cargo test -p cmcd-collector
 ```
 
-The ClickHouse round trip is skipped unless you ask for it, and it needs the compose stack running:
+Two tests are skipped unless you ask for them. The ClickHouse round trip needs the compose stack running:
 
 ```bash
 CMCD_CLICKHOUSE_URL=http://localhost:8123 CMCD_CLICKHOUSE_PASSWORD=cmcd \
-  cargo test -p cmcd-collector -- --ignored
+  cargo test -p cmcd-collector -- --ignored stores_rows
+```
+
+The relay route load test needs a relay. It opens 150 CMCD tracks through it, each holding its data stream open, and checks every one reaches the collector over its one relay connection (more than QUIC's default of 100 concurrent streams):
+
+```bash
+CMCD_TEST_RELAY_URL=moqt://127.0.0.1:4433 cargo test -p cmcd-collector -- --ignored relay_route
 ```
 
 To change what a valid record is, edit `dev/conformance/cmcd/records.json` first, then fix whichever receiver fails (see [conformance.md](../../docs/conformance.md)).

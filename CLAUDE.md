@@ -61,8 +61,8 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - `npm ci && npm run setup` builds the pinned moqtail TypeScript library; then `npm run build`,
   `npm test`. `/ci-local` runs every CI check locally.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
-- The ClickHouse round-trip test is `#[ignore]`d: run it with the compose stack up
-  (`apps/collector/README.md`, Development).
+- Two collector tests are `#[ignore]`d: the ClickHouse round trip (compose stack up) and the relay
+  route load test (a relay running); `apps/collector/README.md`, Development.
 - One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
 - End-to-end (hidden tabs, CMCD in ClickHouse): `/e2e-hidden` runs `dev/e2e/hidden-viewer.mjs`
   with the relay, collector, vite and a throwaway Chrome.

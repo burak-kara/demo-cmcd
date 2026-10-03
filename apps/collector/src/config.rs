@@ -91,7 +91,7 @@ impl std::fmt::Display for RelayUrl {
 
 /// Parses `moqt://host[:port][/path]`. The collector dials raw QUIC only: a relay serves
 /// it on the same port as WebTransport.
-fn parse_relay_url(value: &str) -> Result<RelayUrl, String> {
+pub(crate) fn parse_relay_url(value: &str) -> Result<RelayUrl, String> {
   let rest = value
     .strip_prefix("moqt://")
     .ok_or("must start with moqt://")?;
@@ -127,6 +127,16 @@ fn parse_namespace_prefix(value: &str) -> Result<Tuple, String> {
   Ok(prefix)
 }
 
+/// How many unidirectional streams a peer with `publications` publications may have open at
+/// once: up to two data streams per publication (a group's stream can still be open when the
+/// next group's starts), its MOQT control stream, and over WebTransport the three HTTP/3 ones.
+/// QUIC's default of 100 would let a relay carry the reports of only 99 viewers at a time.
+pub fn uni_stream_limit(publications: u64) -> Result<quinn::VarInt> {
+  Ok(quinn::VarInt::from_u64(
+    publications.saturating_mul(2).saturating_add(4),
+  )?)
+}
+
 impl Cli {
   /// A QUIC endpoint for both transports on one port: ALPN `h3` is WebTransport, a MOQT
   /// version string is raw QUIC (as the relay does).
@@ -143,6 +153,7 @@ impl Cli {
     transport.max_idle_timeout(Some(Duration::from_secs(10).try_into()?));
     // One request stream per publication; nothing else is accepted anyway.
     transport.max_concurrent_bidi_streams(quinn::VarInt::from_u64(self.max_publications)?);
+    transport.max_concurrent_uni_streams(uni_stream_limit(self.max_publications)?);
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     server_config.transport_config(Arc::new(transport));
 
@@ -170,6 +181,12 @@ fn bind_dual_stack(port: u16) -> Result<UdpSocket> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn allows_two_data_streams_per_publication_and_the_control_streams() {
+    assert_eq!(uni_stream_limit(4096).unwrap().into_inner(), 8196);
+    assert_eq!(uni_stream_limit(0).unwrap().into_inner(), 4);
+  }
 
   #[test]
   fn rejects_an_empty_prefix() {
