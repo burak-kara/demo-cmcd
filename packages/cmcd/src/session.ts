@@ -215,7 +215,7 @@ export interface CmcdTargetView {
 export type CmcdPublisher = Pick<MOQtailClient, 'addOrUpdateTrack' | 'publish' | 'publishDone' | 'publications'>
 
 /** A connection the session opens itself, to a collector, and so also closes. */
-export type CmcdClient = CmcdPublisher & Pick<MOQtailClient, 'disconnect' | 'onSessionTerminated'>
+export type CmcdClient = CmcdPublisher & Pick<MOQtailClient, 'disconnect' | 'webTransport' | 'onSessionTerminated'>
 
 /**
  * The connection that delivered the catalog. Targets without a `connectionUri` publish on it
@@ -344,8 +344,19 @@ export class CmcdSession {
     this.#options.onUpdate?.(this)
   }
 
-  #disconnect(client: CmcdClient): Promise<void> {
-    return client.disconnect().catch((err) => logger.debug('cmcd', `disconnect failed: ${errorMessage(err)}`))
+  /**
+   * Disconnects `client`, then closes its WebTransport session: the pinned moqtail-ts
+   * `disconnect()` never closes it. Drop the `close()` once the
+   * pin has the fix.
+   */
+  async #disconnect(client: CmcdClient): Promise<void> {
+    await client.disconnect().catch((err) => logger.debug('cmcd', `disconnect failed: ${errorMessage(err)}`))
+    try {
+      client.webTransport.close()
+    } catch (err) {
+      // Already closed: by the peer, or by a disconnect() that does it.
+      logger.debug('cmcd', `WebTransport close failed: ${errorMessage(err)}`)
+    }
   }
 
   #client(url: string): Promise<CmcdClient> {

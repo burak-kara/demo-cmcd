@@ -30,7 +30,13 @@ import {
 /** The part of {@link MOQtailClient} publishing uses; tests supply a fake. */
 export type PublishClient = Pick<
   MOQtailClient,
-  'addOrUpdateTrack' | 'publish' | 'publishNamespace' | 'unpublishNamespace' | 'disconnect' | 'onSessionTerminated'
+  | 'addOrUpdateTrack'
+  | 'publish'
+  | 'publishNamespace'
+  | 'unpublishNamespace'
+  | 'disconnect'
+  | 'webTransport'
+  | 'onSessionTerminated'
 >
 
 export interface PushOptions {

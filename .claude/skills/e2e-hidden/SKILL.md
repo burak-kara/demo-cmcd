@@ -20,6 +20,10 @@ Optional arguments (environment of step 4):
 - `FULLSCREEN=1`: once shown again, the viewer enters and leaves fullscreen (CMCD `pe`, `pc`).
 - `SWITCHES` (`SWITCH_GAP_MS`, default 3000): once shown again, the viewer toggles its audio
   track off and on this many times; every switch stays on the same relay session.
+- `RECONNECTS`: then the viewer clicks **Connect** this many more times. Each Connect must close
+  the previous relay session: the relay log ends one viewer session ("Client disconnected,
+  ending control message loop") per new one, and the collector logs a `player disconnected` per
+  `player connected`.
 - `TARGETS`: where the viewer reports CMCD: `collector` (default), `relay`, or `both`. The
   collector stores the relay route through its relay subscription (`--relay-url`, step 2).
 

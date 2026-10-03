@@ -24,10 +24,10 @@ import { renderHook } from '@/test/render-hook';
 import { FakeCmcdSession, fakeSessions } from '@/test/fake-cmcd-session';
 import { usePlayback } from './usePlayback';
 
-/** A relay connection the test can end; `disconnects` counts its owner's disconnects. */
+/** A relay connection the test can end; `closes` counts its owner's closes. */
 interface FakeConnection extends RelayConnection {
-  disconnects: number;
-  close(reason: unknown): void;
+  closes: number;
+  end(reason: unknown): void;
 }
 
 /** What every fake Player and MSEBuffer did; `catalog` is what the next `initialize` returns. */
@@ -103,18 +103,17 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     }
   }
   async function connectRelay(url: string): Promise<RelayConnection> {
-    let close!: (reason: unknown) => void;
-    const closed = new Promise<unknown>(resolve => (close = resolve));
+    let end!: (reason: unknown) => void;
+    const closed = new Promise<unknown>(resolve => (end = resolve));
     const connection = {
       url,
       closed,
-      close,
-      disconnects: 0,
-      client: {
-        disconnect: async () => {
-          connection.disconnects++;
-        },
+      end,
+      closes: 0,
+      close: async () => {
+        connection.closes++;
       },
+      client: {},
     } as unknown as FakeConnection;
     media.connections.push(connection);
     if (media.holdConnect) await media.holdConnect;
@@ -316,7 +315,7 @@ describe('usePlayback', () => {
       media.connections[0]!.client,
       media.connections[0]!.client,
     ]);
-    expect(media.connections[0]!.disconnects).toBe(0);
+    expect(media.connections[0]!.closes).toBe(0);
     expect(session().reports.map(r => r.sta)).toContain('p');
     // Starting again, then the lower bitrate, both while nothing renders.
     expect(session().reports.slice(-2)).toMatchObject([
@@ -334,7 +333,7 @@ describe('usePlayback', () => {
     expect(session().options.relay).toBe(media.connections[0]);
   });
 
-  it('disconnects a replaced connection only once its CMCD session has stopped', async () => {
+  it('closes a replaced connection only once its CMCD session has stopped', async () => {
     const { connect } = setup();
     await connect();
     let stopped!: () => void;
@@ -342,22 +341,22 @@ describe('usePlayback', () => {
 
     await connect();
     await settle();
-    expect(media.connections.map(c => c.disconnects)).toEqual([0, 0]);
+    expect(media.connections.map(c => c.closes)).toEqual([0, 0]);
 
     stopped();
     await settle();
-    expect(media.connections.map(c => c.disconnects)).toEqual([1, 0]);
+    expect(media.connections.map(c => c.closes)).toEqual([1, 0]);
   });
 
-  it('disconnects on reset', async () => {
+  it('closes the connection on reset', async () => {
     const { hook, connect } = setup();
     await connect();
     await act(() => hook.current().reset());
     await settle();
-    expect(media.connections[0]!.disconnects).toBe(1);
+    expect(media.connections[0]!.closes).toBe(1);
   });
 
-  it('disconnects a connection that opens after its Connect was replaced', async () => {
+  it('closes a connection that opens after its Connect was replaced', async () => {
     const { hook } = setup();
     let opened!: () => void;
     media.holdConnect = new Promise(resolve => (opened = resolve));
@@ -370,7 +369,7 @@ describe('usePlayback', () => {
     await connecting;
     await settle();
 
-    expect(media.connections[0]!.disconnects).toBe(1);
+    expect(media.connections[0]!.closes).toBe(1);
     expect(media.players).toHaveLength(0);
   });
 
@@ -378,7 +377,7 @@ describe('usePlayback', () => {
     const { hook, connect } = setup();
     await connect();
 
-    act(() => media.connections[0]!.close(new Error('relay went away')));
+    act(() => media.connections[0]!.end(new Error('relay went away')));
     await settle();
 
     expect(hook.current().status).toBe('error');
@@ -395,7 +394,7 @@ describe('usePlayback', () => {
     await connect();
     await connect();
 
-    act(() => media.connections[0]!.close(new Error('disconnected')));
+    act(() => media.connections[0]!.end(new Error('disconnected')));
     await settle();
 
     expect(hook.current().status).toBe('playing');

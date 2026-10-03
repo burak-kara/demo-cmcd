@@ -31,6 +31,8 @@
 //               route is stored only while the collector runs with --relay-url
 //   SWITCHES    once shown again, toggle the audio track off and on this many times (track
 //               switches on the same relay session), SWITCH_GAP_MS apart (default 3000)
+//   RECONNECTS  then click Connect this many more times, each a new relay session that must
+//               close the previous one (count the relay's sessions afterwards)
 
 // Endpoints; the defaults match README.md "Run it".
 const port = Number(process.env.CDP_PORT ?? 9333)
@@ -46,6 +48,7 @@ const FULLSCREEN = process.env.FULLSCREEN === '1'
 const TARGETS = process.env.TARGETS ?? 'collector'
 const SWITCHES = Number(process.env.SWITCHES ?? 0)
 const SWITCH_GAP_MS = Number(process.env.SWITCH_GAP_MS ?? 3000)
+const RECONNECTS = Number(process.env.RECONNECTS ?? 0)
 if (!['collector', 'relay', 'both'].includes(TARGETS))
   throw new Error(`TARGETS must be collector, relay or both, not ${TARGETS}`)
 // The tracks each source publishes (apps/web/src/publish/encoding.ts); the publisher's preview
@@ -275,6 +278,16 @@ if (SWITCHES > 0) {
   const after = await view.ev(playing)
   console.log('after switches:', JSON.stringify({ ...after, advanced: +(after.t - before.t).toFixed(2) }))
   if (after.paused || after.error || after.t <= before.t) throw new Error('playback did not survive the switches')
+}
+if (RECONNECTS > 0) {
+  // Each Connect opens a new relay session (and Collector target session) and releases the
+  // previous one, which must then be closed.
+  const playing = `(() => { const v = document.querySelector('video'); return { paused: v.paused, t: +v.currentTime.toFixed(2) }; })()`
+  for (let i = 1; i <= RECONNECTS; i++) {
+    await click(view, await view.ev(`__center(__btn('Connect'))`))
+    await sleep(6000)
+    console.log(`reconnect ${i}:`, JSON.stringify(await view.ev(playing)))
+  }
 }
 const cmcdTargets = await view.ev(`(document.body.innerText.match(/.*cmcd\\/.*/g) || []).slice(0, 3)`)
 console.log('cmcd targets:', JSON.stringify(cmcdTargets))

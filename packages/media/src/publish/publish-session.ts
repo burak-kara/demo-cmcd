@@ -15,6 +15,7 @@
  */
 
 import { logger, MOQtailClient, RequestError, Tuple } from 'moqtail'
+import { closeClient } from '../relay-connection'
 import { TrackChannel, type PublishClient } from './track-channel'
 
 export interface PublishSessionOptions {
@@ -45,7 +46,7 @@ export class PublishSession {
     const client = await connect(relayUrl)
     const result = await client.publishNamespace(Tuple.fromUtf8Path(namespace))
     if (result instanceof RequestError) {
-      await client.disconnect().catch((error) => logger.debug('publisher', 'disconnect failed', error))
+      await closeClient(client)
       throw new Error(`PUBLISH_NAMESPACE ${namespace} rejected: ${result.reasonPhrase.phrase}`)
     }
     return new PublishSession(client, namespace, onClosed)
@@ -60,6 +61,6 @@ export class PublishSession {
     await this.#client
       .unpublishNamespace(Tuple.fromUtf8Path(this.#namespace))
       .catch((error) => logger.debug('publisher', 'unpublishNamespace failed', error))
-    await this.#client.disconnect().catch((error) => logger.debug('publisher', 'disconnect failed', error))
+    await closeClient(this.#client)
   }
 }

@@ -163,9 +163,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
       await stopped.catch(() => {});
       // A connect that failed has nothing to close.
       const connection = await epoch.ready.catch(() => null);
-      await connection?.client
-        .disconnect()
-        .catch(err => logger.debug('app', `relay disconnect failed: ${(err as Error).message}`));
+      await connection?.close();
     })();
   }, []);
 

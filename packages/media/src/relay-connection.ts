@@ -26,6 +26,26 @@ export interface RelayConnection {
   readonly client: MOQtailClient
   /** Resolves with the reason once the session ends, whoever ended it. */
   readonly closed: Promise<unknown>
+  /** Ends the session: for the owner only. */
+  close(): Promise<void>
+}
+
+/** The part of {@link MOQtailClient} {@link closeClient} uses. */
+export type ClosableClient = Pick<MOQtailClient, 'disconnect' | 'webTransport'>
+
+/**
+ * Disconnects `client`, then closes its WebTransport session. The pinned moqtail-ts
+ * `disconnect()` never closes it, so the session would stay open
+ * until the page unloads. Drop the `close()` once the pin has the fix.
+ */
+export async function closeClient(client: ClosableClient): Promise<void> {
+  await client.disconnect().catch((error) => logger.debug('relay', 'disconnect failed', error))
+  try {
+    client.webTransport.close()
+  } catch (error) {
+    // Already closed: by the peer, or by a disconnect() that does it.
+    logger.debug('relay', 'WebTransport close failed', error)
+  }
 }
 
 export interface ConnectRelayOptions {
@@ -64,15 +84,26 @@ export async function connectRelay(
       onBytesReceived?.(data.payload.byteLength)
     }
   }
-  return { url, client, closed }
+  return { url, client, closed, close: () => closeClient(client) }
 }
 
 if (import.meta.vitest) {
   const { describe, it, expect } = import.meta.vitest
 
-  /** A client whose callbacks the test fires itself. */
+  /** A client whose callbacks the test fires itself; `log` records how it was ended. */
   const fakeClient = () => {
-    const client: { onDataReceived?: (data: unknown) => void; onSessionTerminated?: (reason?: unknown) => void } = {}
+    const log: string[] = []
+    const client: {
+      log: string[]
+      onDataReceived?: (data: unknown) => void
+      onSessionTerminated?: (reason?: unknown) => void
+      disconnect: () => Promise<void>
+      webTransport: { close: () => void }
+    } = {
+      log,
+      disconnect: async () => void log.push('disconnect'),
+      webTransport: { close: () => void log.push('close') },
+    }
     return client
   }
   const object = (type: typeof SubgroupObject | typeof FetchObject, payload: Uint8Array | null) =>
@@ -103,6 +134,24 @@ if (import.meta.vitest) {
       const reason = new Error('relay went away')
       client.onSessionTerminated?.(reason)
       await expect(connection.closed).resolves.toBe(reason)
+    })
+
+    it('close disconnects, then closes the WebTransport session', async () => {
+      const client = fakeClient()
+      const connection = await connectRelay('moqt://relay.test', {
+        connect: async () => client as unknown as MOQtailClient,
+      })
+      await connection.close()
+      expect(client.log).toEqual(['disconnect', 'close'])
+    })
+
+    it('closeClient survives a session that is already closed', async () => {
+      const client = fakeClient()
+      client.webTransport.close = () => {
+        throw new Error('already closed')
+      }
+      await expect(closeClient(client as unknown as ClosableClient)).resolves.toBeUndefined()
+      expect(client.log).toEqual(['disconnect'])
     })
   })
 }
