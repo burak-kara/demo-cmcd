@@ -16,18 +16,29 @@
 
 ## How players reach it
 
-The relay takes no part. The publisher's catalog lists a CMCD publish track whose `connectionUri` names the collector, and MSF-01 §5.2.36 says a player then "MUST establish a new MOQT connection to this URI for publishing the track data".
+The publisher's catalog lists a CMCD publish track per target, and a player publishes each one. The collector receives them by two routes, and stores each record with its route in the `target` column:
 
 ```
-publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
-                                                                        │ PUBLISH cmcd/<ns>/<player-id>
-                                                                        ▼
-                                           collector ──► ClickHouse ──► Grafana
+                      Relay target: PUBLISH cmcd/relay/<ns>/<player-id>
+              relay ◄──────────────────────────────────────────────── player
+                │                                                        │
+  pushes it     │ (SUBSCRIBE_TRACKS cmcd)        Collector target:       │
+                ▼                                PUBLISH cmcd/collector/<ns>/<player-id>
+            collector ◄──────────────────────────────────────────────────┘
+                │
+                └──► ClickHouse ──► Grafana
 ```
 
-Each player keeps watching through the relay and publishes its CMCD track on a second MOQT session, to the collector. The collector:
+- **`collector`**: the track's `connectionUri` names the collector, and MSF-01 §5.2.36 says a player then "MUST establish a new MOQT connection to this URI for publishing the track data". The player keeps watching through the relay and publishes its CMCD track on a second MOQT session, to the collector.
+- **`relay`**: the track has no `connectionUri`, so the player publishes it on the connection that delivered the catalog (MSF-01 §5.2.36): the WebTransport session it watches on, with no connection to the collector. With `--relay-url`, the collector connects to that relay and sends SUBSCRIBE_TRACKS for its namespace prefix; the relay then pushes a PUBLISH for every CMCD track published there, now and later (draft-ietf-moq-transport-18). The relay knows nothing about CMCD.
 
-- completes SETUP;
+The [README](../../README.md#connections) lists the sessions each viewer opens per choice of targets.
+
+Each target has its own namespace (`cmcd/relay/…`, `cmcd/collector/…`): MSF-01 §5.2.3 requires track names unique per namespace. A player reporting to both targets reports everything twice, with the same `sid`; the two copies are numbered (`sn`) and derived (`bs`, `bsd`) per target (CTA-5004-B), so they are stored apart, never merged.
+
+On either route, the collector:
+
+- completes SETUP (as the server for a player, as the client for a relay);
 - answers a PUBLISH under its namespace prefix with PUBLISH_OK (forward = 1);
 - reads the track's objects from subgroup streams and datagrams;
 - refuses every other request.
@@ -52,17 +63,20 @@ Run every command below from the repository root: the default certificate paths 
 
    The ClickHouse password defaults to `cmcd`. To choose your own, set `CMCD_CLICKHOUSE_PASSWORD` for this command and for the collector.
 
-2. **Start the collector.** It listens on UDP 4443 for both WebTransport and raw QUIC, and creates the `cmcd` database and its table at startup:
+2. **Start the collector.** It listens on UDP 4443 for both WebTransport and raw QUIC, and creates the `cmcd` database and its table at startup. `--relay-url` also subscribes it to the relay, for the Relay target; leave it out to store the Collector target only:
 
    ```bash
-   CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector
+   CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433
    ```
 
-   Once ready, it logs:
+   Use the address the relay listens on (`--host` of the relay): `localhost` resolves to `::1` first, where a relay started with `--host 127.0.0.1` does not listen. Once ready, it logs:
 
    ```
-   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123
+   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123, subscribing to relay moqt://127.0.0.1:4433
+   INFO cmcd_collector::relay: subscribed to the CMCD tracks on the relay relay=moqt://127.0.0.1:4433 prefix=/cmcd
    ```
+
+   When the relay is down or restarts, the collector logs it once and keeps retrying, from 1 s up to every 30 s; the Collector target keeps working meanwhile.
 
    It exits at once, naming the cause, if it cannot reach ClickHouse or load the certificate.
 
@@ -71,22 +85,20 @@ Run every command below from the repository root: the default certificate paths 
 ### With the demo client (`apps/web`)
 
 1. Start a relay and the client, as the [README](../../README.md) describes.
-2. On the **Publish** tab, choose a source and keep **Request CMCD from viewers** on.
-3. `vite dev` pre-fills **CMCD collector** with `moqt://localhost:4443`; otherwise set it to the collector's URL. Viewers on other machines need a URL they can reach, and the certificate must cover that host.
+2. On the **Publish** tab, choose a source and under **CMCD** keep **Request from viewers** on.
+3. Under **Viewers report to**, choose **Relay**, **Collector**, or both. `vite dev` pre-fills the collector URL with `moqt://localhost:4443`; otherwise set it to the collector's URL. Viewers on other machines need a URL they can reach, and the certificate must cover that host. **Relay** reaches ClickHouse only while a collector runs with `--relay-url`.
 4. Click **Go Live**, then open the watch URL and click **Connect**.
 
-Each viewer's **Watch** tab lists its CMCD target, `→ cmcd/<namespace>`, with the number of reports sent. Keep viewer windows visible: Chrome defers media playback in hidden tabs, and until playback starts a player reports only `sta=s` (starting).
-
-If you leave the **CMCD collector** field empty, viewers publish their CMCD track on the relay instead, and nothing collects it.
+Each viewer's **Watch** tab lists its CMCD targets, `→ cmcd/relay/<namespace> · <relay host>` and `→ cmcd/collector/<namespace> · <collector host>`, with the number of reports sent. Keep viewer windows visible: Chrome defers media playback in hidden tabs, and until playback starts a player reports only `sta=s` (starting).
 
 ### With any other publisher
 
-Add a CMCD entry to `publishTracks` in the catalog, with `connectionUri` pointing at the collector. Its namespace must start with the collector's prefix (`cmcd` by default):
+Add a CMCD entry to `publishTracks` in the catalog, with `connectionUri` pointing at the collector; without `connectionUri`, players publish it on the relay, for a collector subscribed there. Its namespace must start with the collector's prefix (`cmcd` by default), and two entries need different namespaces or names (MSF-01 §5.2.3):
 
 ```json
 "publishTracks": [
   {
-    "namespace": "cmcd/<your content namespace>",
+    "namespace": "cmcd/collector/<your content namespace>",
     "name": "%player-id%",
     "packaging": "eventtimeline",
     "eventType": "urn:cta:cmcd:2026",
@@ -107,24 +119,25 @@ Any player that implements the CMCD draft sends its reports there. The collector
 
 Open <http://localhost:3000>. The **CMCD** dashboard is the home page and refreshes every 5 seconds. Viewers need no login; `admin`/`admin` can edit.
 
-The **Namespace** and **Session** variables filter every panel (a session is labeled with the first 8 characters of its `sid`). A session is live if it reported in the last 20 s, whatever the time range, and its latest `sta` is not `q` (quit).
+The **Target**, **Namespace** and **Session** variables filter every panel (a session is labeled with the first 8 characters of its `sid`). **Target** takes one route at a time: a viewer reporting to both targets sends every report twice, and no panel should count both. A session is live if it reported in the last 20 s, whatever the time range, and its latest `sta` is not `q` (quit).
 
-| Row        | Panel                            | Shows                                                                      |
-| ---------- | -------------------------------- | -------------------------------------------------------------------------- |
-| Now        | Live sessions                    | the number of live sessions                                                |
-| Now        | Playback state of live sessions  | each live session's latest `sta` (playing, rebuffering, paused, …)         |
-| Now        | Startup delay (msd)              | mean ± std of each session's startup delay                                 |
-| Now        | Rebuffers (bsa, bsda)            | total rebuffer count and time across sessions                              |
-| Now        | Latest values of live sessions   | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session        |
-| Experience | Playback state (sta) per session | every reported `sta`, one row per session                                  |
-| Experience | Rebuffer ratio per session       | growth of `bsda` over the session's time in the range                      |
-| Experience | Latency (ltc) per session        | `ltc` over time                                                            |
-| Experience | Dropped frames per interval      | growth of `dfa` per interval                                               |
-| Delivery   | bl, mtp, br, pb per session      | buffer length, measured throughput, encoded and playhead bitrate over time |
-| Events     | Event mix (e)                    | records per `e` token over time, with totals                               |
-| Events     | Backgrounded sessions (bg)       | share of sessions reporting `bg` per interval                              |
-| Events     | Errors (ec)                      | records carrying error codes                                               |
-| Records    | Records (collapsed)              | the latest 500 records, with the full JSON of each                         |
+| Row        | Panel                            | Shows                                                                       |
+| ---------- | -------------------------------- | --------------------------------------------------------------------------- |
+| Now        | Live sessions                    | the number of live sessions                                                 |
+| Now        | Playback state of live sessions  | each live session's latest `sta` (playing, rebuffering, paused, …)          |
+| Now        | Startup delay (msd)              | mean ± std of each session's startup delay                                  |
+| Now        | Rebuffers (bsa, bsda)            | total rebuffer count and time across sessions                               |
+| Now        | Latest values of live sessions   | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session         |
+| Experience | Playback state (sta) per session | every reported `sta`, one row per session                                   |
+| Experience | Rebuffer ratio per session       | growth of `bsda` over the session's time in the range                       |
+| Experience | Latency (ltc) per session        | `ltc` over time                                                             |
+| Experience | Dropped frames per interval      | growth of `dfa` per interval                                                |
+| Delivery   | bl, mtp, br, pb per session      | buffer length, measured throughput, encoded and playhead bitrate over time  |
+| Delivery   | Reports per target               | per session and target, ignoring **Target** and **Namespace**: groups, gaps |
+| Events     | Event mix (e)                    | records per `e` token over time, with totals                                |
+| Events     | Backgrounded sessions (bg)       | share of sessions reporting `bg` per interval                               |
+| Events     | Errors (ec)                      | records carrying error codes                                                |
+| Records    | Records (collapsed)              | the latest 500 records, with the full JSON of each                          |
 
 ### Query the data yourself
 
@@ -140,12 +153,12 @@ Example queries are in [Storage](#storage).
 
 With a publisher live and one viewer connected:
 
-1. **Collector log.** Each viewer logs `player connected`, then `CMCD publication accepted namespace="cmcd/…"`. Closing a viewer logs `CMCD publication ended … status=TrackEnded`, then `player disconnected`.
+1. **Collector log.** Each viewer reporting to the Collector target logs `player connected`, then `CMCD publication accepted namespace="cmcd/collector/…"`; one reporting to the Relay target only connects to the relay, so the collector logs only the second, with `cmcd/relay/…`, and only with `--relay-url`. Closing a viewer logs `CMCD publication ended … status=TrackEnded`, then (Collector target) `player disconnected`.
 2. **ClickHouse.** The count grows every few seconds:
 
    ```bash
    docker exec demo-cmcd-clickhouse-1 clickhouse-client --password cmcd \
-     -q "SELECT uniqExact(sid) AS sessions, count() AS records FROM cmcd.records"
+     -q "SELECT target, uniqExact(sid) AS sessions, count() AS records FROM cmcd.records GROUP BY target"
    ```
 
 3. **Grafana.** **Live sessions** shows the number of connected viewers.
@@ -165,7 +178,9 @@ With a publisher live and one viewer connected:
 | `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface                                           |
 | `--clickhouse-user`         | `default`               | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
 | `--max-connections`         | `10000`                 | connections served at once; more are refused                        |
-| `--max-publications`        | `16`                    | PUBLISH requests accepted per connection                            |
+| `--max-publications`        | `16`                    | PUBLISH requests accepted per player connection                     |
+| `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
+| `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
 
 The ClickHouse client is built without TLS, so `--clickhouse-url` must be `http://`.
 
@@ -182,13 +197,14 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 
 [`schema.sql`](schema.sql) creates `cmcd.records`, one row per record.
 
-| Column                            | Contents                                                                                                       |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `received_at`                     | the collector's clock; aggregate by it, because players' clocks can be skewed                                  |
-| `ts`                              | the record's own index `t`, on the player's clock                                                              |
-| `namespace`, `player`, `group_id` | the track the record came on (`player` is its name, resolved from `%player-id%`) and the group that carried it |
-| `sid`                             | the session id, also a column of its own because the table is sorted by it                                     |
-| `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                               |
+| Column                            | Contents                                                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `received_at`                     | the collector's clock; aggregate by it, because players' clocks can be skewed                                    |
+| `ts`                              | the record's own index `t`, on the player's clock                                                                |
+| `namespace`, `player`, `group_id` | the track the record came on (`player` is its name, resolved from `%player-id%`) and the group that carried it   |
+| `target`                          | the route: `collector` (the player connected here) or `relay` (pushed by the relay); older rows read `collector` |
+| `sid`                             | the session id, also a column of its own because the table is sorted by it                                       |
+| `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                                 |
 
 `data.ltc` and `data.pt` compare the player's clock with the publisher's, so they are only as accurate as the two clocks agree (see [Known limitations](../../README.md#known-limitations)).
 
@@ -223,6 +239,8 @@ For the most used keys, the table also has columns computed from `data` when rea
 Rows expire after 30 days.
 
 ### Example queries
+
+A viewer reporting to both targets has each report stored twice, once per `target`: filter by one target before aggregating.
 
 ```sql
 -- Sessions that reported in the last 20 seconds
@@ -267,27 +285,29 @@ The collector creates the table only if it does not exist, so a change to `schem
 Reports come from untrusted players.
 
 - A payload over 64 KiB is not parsed or stored. It is still read in full first: `moqtail-rs` has no object size limit yet.
-- A data stream for a track alias that no PUBLISH named is read to its end and dropped.
+- A data stream for a track alias that no PUBLISH named is read to its end and dropped. A track stays known for 5 s after its PUBLISH request ends, for objects still in flight; its alias is free again at once.
+- On the relay route, reports the relay received while the collector was not subscribed are not pushed later: a collector restart loses the reports made meanwhile.
 - Rows are queued (8192) and written in batches of up to 10 000 rows, or once a second. When ClickHouse falls behind, new rows are dropped rather than held. A batch that fails to write is lost.
 - Repeated problems (oversized or non-JSON payloads, dropped rows, write failures) are logged at most once every 10 seconds per kind, with the count since the previous line, so a noisy player cannot flood the log.
 
 Not done yet:
 
 - Authorization: `apps/web` sends the catalog's `token` as the PUBLISH's AUTHORIZATION TOKEN, but the collector does not check it.
-- The connection setup code is copied from the relay rather than shared through `moqtail-rs`.
+- The connection setup code is copied from the relay, and the relay dial from the moqtail client, rather than shared through `moqtail-rs`.
 - Local development uses a single ClickHouse user; Grafana has no separate read-only user.
 
 ## Development
 
-| Path (`/` is the repository root) | Contents                                                         |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `src/main.rs`                     | startup, the accept loop, WebTransport or raw QUIC by ALPN       |
-| `src/config.rs`                   | command-line options and the QUIC endpoint                       |
-| `src/session.rs`                  | one player connection: SETUP, PUBLISH admission, reading objects |
-| `src/record.rs`                   | record validation and the row each record becomes                |
-| `src/sink.rs`                     | the queue and the batched ClickHouse writer                      |
-| `schema.sql`                      | the `cmcd.records` table                                         |
-| `/deploy/`                        | the ClickHouse and Grafana stack, with the dashboard             |
+| Path (`/` is the repository root) | Contents                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------- |
+| `src/main.rs`                     | startup, the accept loop, WebTransport or raw QUIC by ALPN                |
+| `src/config.rs`                   | command-line options and the QUIC endpoint                                |
+| `src/session.rs`                  | one player or relay connection: SETUP, PUBLISH admission, reading objects |
+| `src/relay.rs`                    | the relay subscription: connect, SETUP, SUBSCRIBE_TRACKS, retry           |
+| `src/record.rs`                   | record validation and the row each record becomes                         |
+| `src/sink.rs`                     | the queue and the batched ClickHouse writer                               |
+| `schema.sql`                      | the `cmcd.records` table                                                  |
+| `/deploy/`                        | the ClickHouse and Grafana stack, with the dashboard                      |
 
 Run the tests:
 

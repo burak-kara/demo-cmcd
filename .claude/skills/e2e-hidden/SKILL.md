@@ -18,6 +18,10 @@ Optional arguments (environment of step 4):
 - `CAPTURE=static` (with `SOURCE=screen`): the shared tab never changes, so Chrome delivers
   almost no frames; the publisher must still send a frame per tick and a keyframe every 2 s.
 - `FULLSCREEN=1`: once shown again, the viewer enters and leaves fullscreen (CMCD `pe`, `pc`).
+- `SWITCHES` (`SWITCH_GAP_MS`, default 3000): once shown again, the viewer toggles its audio
+  track off and on this many times; every switch stays on the same relay session.
+- `TARGETS`: where the viewer reports CMCD: `collector` (default), `relay`, or `both`. The
+  collector stores the relay route through its relay subscription (`--relay-url`, step 2).
 
 ## Rules
 
@@ -38,16 +42,20 @@ Optional arguments (environment of step 4):
      `cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- --host 127.0.0.1 --port 4433 --cert-file cert/cert.pem --key-file cert/key.pem`
    - ClickHouse and Grafana: `docker compose -f deploy/compose.yaml up -d` (leave them running
      afterwards unless the user started this run with them down; then `docker compose ... stop`).
-   - collector: `CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector`
+   - collector, subscribed to the relay:
+     `CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433`
+     (`127.0.0.1`, not `localhost`: `localhost` resolves to `::1` first, where the relay does not
+     listen)
    - vite: `npm --workspace web run dev`
    - Chrome:
      `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=<tmp>/chrome --remote-debugging-port=9333 --webtransport-developer-mode --no-first-run --auto-select-tab-capture-source-by-title=moqtail-e2e-capture`
      (without `--webtransport-developer-mode` every WebTransport session fails with "Opening
      handshake failed"; `--auto-select-tab-capture-source-by-title` makes `getDisplayMedia` share
      the harness's capture tab, and only matters for `SOURCE=screen`).
-3. Wait until each is ready: the relay and collector logs show they listen, vite answers on
+3. Wait until each is ready: the relay and collector logs show they listen (the collector also
+   logs `subscribed to the CMCD tracks on the relay`), vite answers on
    `http://localhost:5173/`, `http://127.0.0.1:9333/json/version` answers, ClickHouse is healthy.
-4. Run `HIDDEN_MS=<ms> SOURCE=<test|screen> RELAY_URL=moqt://127.0.0.1:4433 node dev/e2e/hidden-viewer.mjs`
+4. Run `HIDDEN_MS=<ms> SOURCE=<test|screen> TARGETS=<collector|relay|both> RELAY_URL=moqt://127.0.0.1:4433 node dev/e2e/hidden-viewer.mjs`
    (add `FULLSCREEN=1` to check `pe`/`pc`) and keep its output.
 5. Check, from the output:
    - `publish defaults`: the `vite dev` defaults of the Publish tab (`apps/web/.env.development`);
@@ -67,9 +75,17 @@ Optional arguments (environment of step 4):
 
    ```bash
    docker exec demo-cmcd-clickhouse-1 clickhouse-client --password cmcd -q "
-     SELECT sta, event, count() FROM cmcd.records
-     WHERE sid = '<VIEWER_SID>' GROUP BY sta, event ORDER BY sta, event"
+     SELECT target, namespace, sta, event, count() FROM cmcd.records
+     WHERE sid = '<VIEWER_SID>' GROUP BY target, namespace, sta, event
+     ORDER BY target, namespace, sta, event"
    ```
+
+   The relay log has one `transport=webtransport` session for the publisher and one for the
+   viewer, whatever `TARGETS` and `SWITCHES` (the viewer's media and Relay target share one), and
+   no `already subscribed`. With `SWITCHES`, group ids and `sn` have no gaps per target.
+
+   Each target in `TARGETS` has its own rows: `target` `collector` in namespace
+   `cmcd/collector/<ns>`, `relay` in `cmcd/relay/<ns>`. The checks below hold for each.
 
    Expect `p` reports during the hidden time, no `a` (paused) while hidden, and a final `q`;
    with `FULLSCREEN=1`, a `pe` event then a `pc` event.

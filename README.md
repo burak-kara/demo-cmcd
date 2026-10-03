@@ -1,19 +1,53 @@
 # MOQtail CMCD demo
 
-Players watching a live MOQT stream report CMCD v2 (CTA-5004-B, Event Mode) back over MOQT, following [draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/). A collector stores the reports in ClickHouse, and a Grafana dashboard shows them live.
+Players watching a live MOQT stream report CMCD v2 (CTA-5004-B, Event Mode) back over MOQT, following [draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/): straight to a collector, through the relay, or both ([How viewers report CMCD](#how-viewers-report-cmcd)). The collector stores the reports in ClickHouse, and a Grafana dashboard shows them live.
 
 It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-18), pinned as a git submodule.
 
 ```
-publisher ── catalog.publishTracks[cmcd, connectionUri] ──► relay ──► player
-(apps/web)                                                            (apps/web)
-                                                                        │ PUBLISH cmcd/<ns>/<player-id>
-                                                                        ▼
-                                                                     collector ──► ClickHouse ──► Grafana
-                                                                  (apps/collector)        (deploy/)
+publisher ──── catalog, media ────► relay ◄═══ one WebTransport session per viewer ═══► player
+(apps/web)                            │   ──► catalog, media                          (apps/web)
+                                      │   ◄── Relay target: PUBLISH cmcd/relay/<ns>/<id>   │
+                                      │                                                    │
+                                      │ raw QUIC: SUBSCRIBE_TRACKS cmcd;                   │
+                                      ▼ the relay pushes each cmcd/relay/… track           │
+                                  collector ◄── Collector target, its own session ─────────┘
+                              (apps/collector)       PUBLISH cmcd/collector/<ns>/<id>
+                                      │
+                                      └──► ClickHouse ──► Grafana (deploy/)
 ```
 
-The publisher's catalog asks every viewer to publish a CMCD track and names the collector in its `connectionUri` (MSF-01 §5.2.36). Each viewer watches through the relay and opens a second MOQT connection to the collector for its reports; the relay knows nothing about CMCD.
+## How viewers report CMCD
+
+### Targets
+
+On the **Publish** tab, under **CMCD**, the publisher asks viewers to report and chooses where: **Relay**, **Collector**, or both (Collector alone by default). The catalog then lists one CMCD publish track per target (draft-wilaw-moq-cmcd-event-timeline §4.1), each in its own namespace, because MSF-01 §5.2.3 requires track names unique per namespace:
+
+| Target    | Track                             | `connectionUri` | Reaches the collector                                                                                                             |
+| --------- | --------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Relay     | `cmcd/relay/<ns>/<player-id>`     | none            | through the relay: the collector, run with `--relay-url`, sends `SUBSCRIBE_TRACKS cmcd`, and the relay pushes it every CMCD track |
+| Collector | `cmcd/collector/<ns>/<player-id>` | the collector   | directly: the viewer connects to the collector and publishes the track there                                                      |
+
+The relay knows nothing about CMCD: it re-publishes the track like any other.
+
+### Connections
+
+MSF-01 §5.2.36 decides where a viewer publishes each track: with a `connectionUri`, it MUST open a new connection to that URI; without one, it SHOULD publish on the connection that delivered the catalog. Each viewer therefore opens:
+
+| Targets   | WebTransport session to the relay | WebTransport session to the collector |
+| --------- | --------------------------------- | ------------------------------------- |
+| Relay     | catalog, media, `cmcd/relay/…`    | none                                  |
+| Collector | catalog, media                    | `cmcd/collector/…`                    |
+| Both      | catalog, media, `cmcd/relay/…`    | `cmcd/collector/…`                    |
+
+- The viewer opens its relay session on **Connect** and keeps it across track switches. On a new **Connect** or a reset, it closes the session only after the CMCD session has sent its last report and PUBLISH_DONE.
+- If the relay session ends, playback stops with an error, and the targets still connected report `e` with `ec` `RELAY_CONNECTION_LOST`, then `sta=f`; the Relay target ends with the session (see [Known limitations](#known-limitations)).
+- The publisher has one session to the relay. The collector has one raw-QUIC connection to it (ALPN `moqt-18`), which carries every viewer's Relay target.
+- Measured with `dev/e2e/hidden-viewer.mjs` (`TARGETS=relay` and `both`): the relay sees one WebTransport session for the publisher and one per viewer.
+
+### Duplicate reports
+
+With both targets, a viewer sends every report twice, once per target, with the same `sid`. Each copy belongs to its own report stream: `sn` is numbered, `bs` and `bsd` derived, and `msd` sent once per target (CTA-5004-B), so the copies are never merged. The collector stores each record with its route in `target` (`collector` or `relay`). The dashboard's **Target** variable shows one route at a time, so no panel counts a viewer twice, and **Reports per target** compares what each route delivered. Filter by `target` in your own queries too ([Storage](apps/collector/README.md#storage)).
 
 ## Layout
 
@@ -22,8 +56,8 @@ The publisher's catalog asks every viewer to publish a CMCD track and names the 
 | `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                   |
 | `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](apps/collector/README.md)) |
 | `packages/msf`         | MSF catalog extensions and MSF URLs                                                                       |
-| `packages/media`       | browser MOQT media: CMAF muxers, player, live-edge buffer, publish pipeline                               |
-| `packages/cmcd`        | CMCD encoder, reporter, reporting session and player metrics                                              |
+| `packages/media`       | browser MOQT media: CMAF muxers, relay connection, player, live-edge buffer, publish pipeline             |
+| `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics               |
 | `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                           |
 | `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))       |
 | `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                       |
@@ -64,8 +98,8 @@ cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- \
 # 2. ClickHouse (8123) and Grafana (3000)
 docker compose -f deploy/compose.yaml up -d
 
-# 3. Collector, on UDP 4443
-CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector
+# 3. Collector, on UDP 4443, also storing what viewers report on the relay
+CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433
 
 # 4. Web app
 npm --workspace web run dev
@@ -74,7 +108,7 @@ npm --workspace web run dev
 Then, in Chrome:
 
 1. Open the dev server URL and switch to the **Publish** tab.
-2. Enable **Test Source**, keep **Request CMCD from viewers** on, and click **Go Live**.
+2. Enable **Test Source**, under **CMCD** keep **Request from viewers** on, choose where viewers report it under **Viewers report to** (**Relay**, **Collector** or both), and click **Go Live**.
 3. Open the **Watch URL** shown in the panel, in one or more tabs, and click **Connect**.
 4. Open the dashboard at <http://localhost:3000>.
 
@@ -127,12 +161,14 @@ Once MOQtail publishes a draft-18 release, the submodule can give way to the npm
 What the pinned MOQtail does not do yet is worked around here or listed below:
 
 - **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes, so the player polls the publication until its last report is written (at most 6 s) before ending the track.
+- **CMCD through the relay is best effort.** The relay keeps no CMCD it received while no collector was subscribed: reports made while the collector is down, or before it subscribes, are lost, and the viewer's report count still includes them. The dashboard's **Reports per target** panel shows the gaps. The relay authorizes nothing, so any client can subscribe to every viewer's reports or publish fake ones.
+- **One relay session per Connect.** The player and the Relay target share it ([Connections](#connections)). When it ends, or when moqtail-ts ends it after one failed request (it disconnects on any unexpected error in `subscribe`, `publish` and the like), playback stops with an error, reported as `ec` `RELAY_CONNECTION_LOST`, and the Relay target fails until the next **Connect**. A track switch does not reconnect.
 - **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
 - **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself.
 - **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
-- **Track switch reconnects.** Changing tracks disposes the player and connects to the relay again (new MOQT session, catalog, MediaSource), instead of changing subscriptions on one session. The `s` state after a switch, and any switch time derived from the reports, include connection setup; do not present them as the cost of a MOQT subscription change.
+- **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session: it reads the catalog again (the publisher sends it every second), creates a new MediaSource and subscribes to the chosen tracks, instead of changing subscriptions in place. The `s` state after a switch, and any switch time derived from the reports, include that catalog wait; do not present them as the cost of a MOQT subscription change. The pinned relay refuses a second subscription to a track on one session (`DuplicateSubscription`), and an unsubscribe can arrive after the next player's subscribe; the catalog wait keeps them apart, and runs of 300 ms switches saw no refusal, but it is not guaranteed.
 - **Audio pairing.** The viewer plays the first audio track of the catalog, whatever video it plays: with several sources, a camera viewer gets `screen-audio` or `test-audio`.
 - **Stop sharing.** When the browser ends a screen share, `screen` and `screen-audio` stop, but the publisher stays live and its catalog still lists them.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.

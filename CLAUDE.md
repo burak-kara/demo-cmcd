@@ -8,6 +8,12 @@ The MOQtail CMCD demo: a browser publisher and player (`apps/web`) that report C
 MOQT, a collector (`apps/collector`, Rust) that stores the reports in ClickHouse, and a Grafana
 dashboard (`deploy/`). User documentation is `README.md`.
 
+Viewers report to the targets the publisher's catalog names: straight to the collector (its own
+session), through the relay (on the viewer's relay session; the unmodified relay re-publishes the
+track to the collector, subscribed with `SUBSCRIBE_TRACKS`), or both. `usePlayback` owns the
+viewer's one relay session per Connect; `Player` and `CmcdSession` use it and never disconnect it
+(README, "How viewers report CMCD").
+
 Packages layer as follows: `packages/cmcd` (CMCD encoding, reporting session, player metrics)
 and `packages/media` (CMAF muxers, player, live-edge buffer, publish pipeline) both build on
 `packages/msf` (catalog extensions, MSF URLs); `apps/web` (UI, hooks, capture sources) uses all

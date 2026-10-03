@@ -27,6 +27,10 @@
 //   CAPTURE     with SOURCE=screen: moving (default), or static: the shared tab never changes,
 //               so Chrome delivers almost no frames
 //   FULLSCREEN  1: once shown again, the viewer enters and leaves fullscreen (CMCD pe, then pc)
+//   TARGETS     where the viewer reports CMCD: collector (default), relay, or both; the relay
+//               route is stored only while the collector runs with --relay-url
+//   SWITCHES    once shown again, toggle the audio track off and on this many times (track
+//               switches on the same relay session), SWITCH_GAP_MS apart (default 3000)
 
 // Endpoints; the defaults match README.md "Run it".
 const port = Number(process.env.CDP_PORT ?? 9333)
@@ -39,6 +43,11 @@ if (SOURCE !== 'test' && SOURCE !== 'screen') throw new Error(`SOURCE must be te
 const CAPTURE = process.env.CAPTURE ?? 'moving'
 if (CAPTURE !== 'moving' && CAPTURE !== 'static') throw new Error(`CAPTURE must be moving or static, not ${CAPTURE}`)
 const FULLSCREEN = process.env.FULLSCREEN === '1'
+const TARGETS = process.env.TARGETS ?? 'collector'
+const SWITCHES = Number(process.env.SWITCHES ?? 0)
+const SWITCH_GAP_MS = Number(process.env.SWITCH_GAP_MS ?? 3000)
+if (!['collector', 'relay', 'both'].includes(TARGETS))
+  throw new Error(`TARGETS must be collector, relay or both, not ${TARGETS}`)
 // The tracks each source publishes (apps/web/src/publish/encoding.ts); the publisher's preview
 // is labelled with the video track.
 const EXPECTED =
@@ -100,6 +109,7 @@ const helpers = `
   window.__set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
   window.__btn = t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t);
   window.__source = t => [...document.querySelectorAll('span')].find(s => s.textContent === t).closest('div');
+  window.__check = (label, on) => { const b = [...document.querySelectorAll('button[role=checkbox]')].find(b => b.textContent.trim().startsWith(label)); if ((b.getAttribute('aria-checked') === 'true') !== on) b.click(); };
   window.__center = el => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
 `
 // A real click (Input.dispatchMouseEvent): el.click() carries no user activation, which
@@ -141,6 +151,8 @@ const ns = await pub.ev(`
   __set(${relayInput}, ${JSON.stringify(relay)});
   ${SOURCE === 'test' ? `__source('Test Source').click();` : ''}
   __set(${collectorInput}, ${JSON.stringify(collector)});
+  __check('Relay', ${TARGETS !== 'collector'});
+  __check('Collector', ${TARGETS !== 'relay'});
   document.querySelector('input[placeholder="moqtail/blue-fox"]').value`)
 const capture = SOURCE === 'screen' ? await shareScreen(pub) : null
 await sleep(300)
@@ -244,10 +256,29 @@ if (FULLSCREEN) {
     )
   }
 }
-console.log(
-  'cmcd target:',
-  JSON.stringify(await view.ev(`(document.body.innerText.match(/.*cmcd\\/.*/g) || []).slice(0, 3)`)),
-)
+if (SWITCHES > 0) {
+  // Each toggle disposes the player and builds another on the Connect's relay session.
+  const audioRow = `__center([...document.querySelectorAll('label')].find(l => l.querySelector('input[type=checkbox]')
+    && l.querySelector('.truncate')?.textContent === ${JSON.stringify(EXPECTED.audio)}))`
+  const playing = `(() => { const v = document.querySelector('video');
+    return { paused: v.paused, t: +v.currentTime.toFixed(2),
+      error: (document.body.innerText.match(/.*(?:connection lost|Subscription failed|already subscribed).*/) || [])[0] ?? null }; })()`
+  const before = await view.ev(playing)
+  for (let i = 1; i <= SWITCHES; i++) {
+    await click(view, await view.ev(audioRow))
+    await sleep(SWITCH_GAP_MS)
+    await click(view, await view.ev(audioRow))
+    await sleep(SWITCH_GAP_MS)
+    console.log(`switch ${i}:`, JSON.stringify(await view.ev(playing)))
+  }
+  await sleep(4000)
+  const after = await view.ev(playing)
+  console.log('after switches:', JSON.stringify({ ...after, advanced: +(after.t - before.t).toFixed(2) }))
+  if (after.paused || after.error || after.t <= before.t) throw new Error('playback did not survive the switches')
+}
+const cmcdTargets = await view.ev(`(document.body.innerText.match(/.*cmcd\\/.*/g) || []).slice(0, 3)`)
+console.log('cmcd targets:', JSON.stringify(cmcdTargets))
+if (cmcdTargets.length !== (TARGETS === 'both' ? 2 : 1)) throw new Error(`expected CMCD targets for ${TARGETS}`)
 // Leaving the Watch tab quits playback: the last report (sta=q) goes out, then PUBLISH_DONE.
 await view.ev(`__btn('Publish').click()`)
 await sleep(8000)
