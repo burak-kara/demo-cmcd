@@ -85,8 +85,8 @@ Optional arguments (environment of step 4):
    ```
 
    The relay log has one `transport=webtransport` session for the publisher and one for the
-   viewer, whatever `TARGETS` and `SWITCHES` (the viewer's media and Relay target share one), and
-   no `already subscribed`. With `SWITCHES`, group ids and `sn` have no gaps per target.
+   viewer, whatever `TARGETS` and `SWITCHES` (the viewer's media and Relay target share one), plus
+   one per `RECONNECTS`, each ended by the next, and no `already subscribed`. With `SWITCHES`, group ids and `sn` have no gaps per target.
 
    Each target in `TARGETS` has its own rows: `target` `collector` in namespace
    `cmcd/collector/<ns>`, `relay` in `cmcd/relay/<ns>`. The checks below hold for each.

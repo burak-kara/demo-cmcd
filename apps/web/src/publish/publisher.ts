@@ -23,7 +23,7 @@ import {
   PublishSession,
   VideoTrackPipeline,
 } from '@demo-cmcd/media';
-import type { PublisherCatalog } from '@demo-cmcd/msf';
+import { MSF_VERSION, type PublisherCatalog } from '@demo-cmcd/msf';
 import { logger } from 'moqtail';
 import type { PublishStatus, SourceState } from '../types';
 import {
@@ -73,6 +73,11 @@ export class Publisher {
   #testPattern: TestPattern | null = null;
   #screenAudio: SilentAudio | null = null;
   #stopped = false;
+  /**
+   * Every track's first group ID: the wall clock in ms when this Go Live began. A later Go Live
+   * under the same namespace then starts above every group of this one (MSF-01 §6.1).
+   */
+  readonly #firstGroup = BigInt(Date.now());
 
   constructor(config: PublisherConfig) {
     this.#config = config;
@@ -91,9 +96,9 @@ export class Publisher {
         onClosed: reason => this.#connectionLost(reason),
       });
       this.#session = session;
-      const catalog: PublisherCatalog = { version: 'draft-01', tracks: [] };
+      const catalog: PublisherCatalog = { version: MSF_VERSION, tracks: [] };
       const catalogPublisher = new CatalogPublisher(
-        await session.track('catalog', CATALOG_PRIORITY),
+        await session.track('catalog', CATALOG_PRIORITY, { firstGroup: this.#firstGroup }),
         catalog,
       );
       this.#catalog = catalogPublisher;
@@ -144,6 +149,7 @@ export class Publisher {
       name: trackName,
       role: 'video',
       packaging: 'cmaf',
+      isLive: true,
       codec: config.codec,
       width: config.width,
       height: config.height,
@@ -151,7 +157,10 @@ export class Publisher {
       timescale: CMAFMuxer.TIMESCALE,
     });
     const video = new VideoTrackPipeline({
-      channel: await session.track(trackName, MEDIA_PRIORITY),
+      channel: await session.track(trackName, MEDIA_PRIORITY, {
+        firstGroup: this.#firstGroup,
+        startWhen: () => catalogPublisher.published,
+      }),
       config,
       onInit: init => catalogPublisher.setInitData(trackName, init),
       onError: e => this.#encoderError(trackName, e),
@@ -249,6 +258,7 @@ export class Publisher {
       name: trackName,
       role: 'audio',
       packaging: 'cmaf',
+      isLive: true,
       codec: cfg.codec,
       samplerate: cfg.sampleRate,
       channelConfig: String(cfg.numberOfChannels),
@@ -256,7 +266,10 @@ export class Publisher {
       timescale: CMAFAudioMuxer.TIMESCALE,
     });
     const audio = new AudioTrackPipeline({
-      channel: await session.track(trackName, MEDIA_PRIORITY),
+      channel: await session.track(trackName, MEDIA_PRIORITY, {
+        firstGroup: this.#firstGroup,
+        startWhen: () => catalogPublisher.published,
+      }),
       config: cfg,
       packetsPerObject: packetsPerTick,
       groupDurationUs: 1_000_000,

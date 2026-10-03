@@ -16,11 +16,9 @@
 
 import {
   CMSFCatalog,
-  FetchType,
   FilterType,
   FullTrackName,
   GroupOrder,
-  Location,
   logger,
   MOQtailClient,
   MoqtObject,
@@ -28,6 +26,7 @@ import {
   Tuple,
 } from 'moqtail'
 import { appendSegment } from './append'
+import type { Catalog } from './catalog-subscription'
 import { GroupSequencer } from './group-sequencer'
 import { locWallClockMs } from './loc'
 
@@ -47,7 +46,7 @@ interface SubscribeOptions {
 }
 
 /** The part of the relay session a player uses: it never connects or disconnects it. */
-export type PlayerClient = Pick<MOQtailClient, 'subscribe' | 'unsubscribe' | 'fetch'>
+export type PlayerClient = Pick<MOQtailClient, 'subscribe' | 'unsubscribe'>
 
 export interface PlayerOptions {
   /**
@@ -57,10 +56,8 @@ export interface PlayerOptions {
   client: PlayerClient
   /** The namespace to use for this session. */
   namespace: Tuple
-  /** Whether to receive the catalog via SUBSCRIBE message. */
-  receiveCatalogViaSubscribe?: boolean
-  /** Catalog location (default: group 0, object 1) */
-  catalogLocation?: [Location, Location]
+  /** The catalog to play from, from the session's {@link CatalogSubscription}. */
+  catalog: Catalog
   /** Called after each media object is appended to its SourceBuffer. */
   onMediaAppended?: (info: MediaAppendInfo) => void
   /** Called when a media stream ends with an error (a failed append included); playback of that track stops. */
@@ -75,21 +72,18 @@ export interface MediaAppendInfo {
   locTimestampMs?: number
 }
 
-const DefaultOptions: Required<Omit<PlayerOptions, 'client' | 'namespace'>> = {
-  receiveCatalogViaSubscribe: false,
-  catalogLocation: [new Location(0n, 0n), new Location(0n, 1n)],
+const DefaultOptions: Required<Omit<PlayerOptions, 'client' | 'namespace' | 'catalog'>> = {
   onMediaAppended: () => {},
   onStreamError: () => {},
 }
 
 export class Player {
-  #catalog: CMSFCatalog | null = null
-  #catalogPayload: Uint8Array | null = null
+  readonly #catalog: CMSFCatalog
+  /** Each track's init segment, by track name. */
+  readonly #initData: ReadonlyMap<string, Uint8Array<ArrayBuffer>>
   readonly #client: PlayerClient
   /** Set at once by {@link dispose}: work still in flight stops instead of resuming. */
   #disposed = false
-  /** The catalog stream being read, so that dispose can end the read. */
-  #catalogReader: ReadableStreamDefaultReader<MoqtObject> | null = null
 
   #element: HTMLVideoElement | null = null
   #mse: MediaSource | undefined
@@ -100,33 +94,11 @@ export class Player {
   constructor(options: PlayerOptions) {
     this.#options = { ...DefaultOptions, ...options }
     this.#client = options.client
+    this.#catalog = options.catalog.model
+    this.#initData = options.catalog.initData
   }
 
-  get catalog(): CMSFCatalog | null {
-    return this.#catalog
-  }
-
-  /** The catalog as received, for the fields `CMSFCatalog` does not keep (publish tracks). */
-  get catalogPayload(): Uint8Array | null {
-    return this.#catalogPayload
-  }
-
-  async initialize() {
-    // If we already received the catalog, skip initialization
-    if (this.#catalog) return this.#catalog
-
-    // Each player reads the catalog afresh. On a track switch the wait (the publisher sends it
-    // every second) also spaces the previous player's unsubscribes from this player's
-    // subscribes, which the relay refuses while a subscription to the track is still open.
-    logger.log('player', 'Retrieving catalog...')
-    try {
-      this.#catalog = await this.#retrieveCatalog()
-      logger.log('player', `Catalog retrieved — ${this.#catalog.getTracks().length} track(s)`)
-    } catch (error) {
-      logger.error('player', 'Failed to retrieve catalog', errorMessage(error))
-      throw error
-    }
-
+  get catalog(): CMSFCatalog {
     return this.#catalog
   }
 
@@ -135,8 +107,6 @@ export class Player {
     this.#disposed = true
     // Stop the media pipes first, so their ends are not reported as stream errors
     for (const struct of this.#streams) struct.buffer?.ac.abort()
-    // End a catalog read still waiting for its object
-    void this.#catalogReader?.cancel().catch(() => {})
 
     // Unsubscribe from all active streams
     const results = await Promise.allSettled(this.#streams.map((s) => this.#unsubscribe(s.requestId)))
@@ -147,8 +117,6 @@ export class Player {
     if (this.#objectUrl) URL.revokeObjectURL(this.#objectUrl)
 
     // Reset state
-    this.#catalog = null
-    this.#catalogPayload = null
     this.#element = null
     this.#mse = undefined
     this.#objectUrl = undefined
@@ -161,7 +129,7 @@ export class Player {
     const current = this.#element?.currentTime
     if (current === undefined) return result
     for (const struct of this.#streams) {
-      const role = this.#catalog?.getRole(struct.trackName)
+      const role = this.#catalog.getRole(struct.trackName)
       if (!struct.buffer || (role !== 'video' && role !== 'audio')) continue
       const ranges = struct.buffer.sourceBuffer.buffered
       let ahead = 0
@@ -187,7 +155,6 @@ export class Player {
 
   async addMediaTrack(trackName: string) {
     if (!this.#mse) throw new Error('MediaSource not initialized')
-    if (!this.#catalog) throw new Error('Catalog not loaded')
 
     logger.log('player', `addMediaTrack: "${trackName}"`)
 
@@ -262,7 +229,7 @@ export class Player {
       logger.log('player', `startMedia: setting up stream for "${struct.trackName}" requestId=${struct.requestId}`)
 
       // Get the init segment for the track
-      const initSegment = this.#catalog?.getInitData(struct.trackName)
+      const initSegment = this.#initData.get(struct.trackName)
       if (!initSegment) {
         await this.#unsubscribe(struct.requestId)
         throw new Error(`Failed to get init segment for track: ${struct.trackName}`)
@@ -272,7 +239,7 @@ export class Player {
       // Get the Buffer and AbortController for this track
       if (!struct.buffer) throw new Error(`No SourceBuffer for track: ${struct.trackName}`)
       const { sourceBuffer, ac } = struct.buffer
-      const role = this.#catalog?.getRole(struct.trackName)
+      const role = this.#catalog.getRole(struct.trackName)
 
       // Append the init segment
       try {
@@ -390,8 +357,8 @@ export class Player {
     }
 
     // Get the MIME type
-    const codecString = this.#catalog?.getCodecString(trackName)
-    const role = this.#catalog?.getRole(trackName)
+    const codecString = this.#catalog.getCodecString(trackName)
+    const role = this.#catalog.getRole(trackName)
     if (!codecString || !role) {
       await this.#unsubscribe(struct.requestId)
       throw new Error(`Failed to get codec or role for track: ${trackName}`)
@@ -417,94 +384,6 @@ export class Player {
       ac: new AbortController(),
       sourceBuffer,
     }
-  }
-
-  async #retrieveCatalog(): Promise<CMSFCatalog> {
-    const ns = this.#options.namespace.toUtf8Path()
-    const via = this.#options.receiveCatalogViaSubscribe ? 'SUBSCRIBE' : 'FETCH'
-    logger.log('player', `retrieveCatalog: ns="${ns}" via=${via}`)
-
-    let struct: MOQStreamStruct
-    if (this.#options.receiveCatalogViaSubscribe) {
-      struct = await this.#subscribe({ trackName: 'catalog', priority: 0 })
-    } else {
-      const [startLoc, endLoc] = this.#options.catalogLocation
-      logger.log(
-        'player',
-        `retrieveCatalog: FETCH group=${startLoc.group}:${startLoc.object} → ${endLoc.group}:${endLoc.object}`,
-      )
-      const result = await this.#client.fetch({
-        groupOrder: GroupOrder.Original,
-        priority: 0,
-        typeAndProps: {
-          type: FetchType.Standalone,
-          props: {
-            fullTrackName: getFullTrackName(this.#options.namespace, 'catalog'),
-            startLocation: startLoc,
-            endLocation: endLoc,
-          },
-        },
-      })
-      if (result instanceof RequestError) {
-        logger.error(
-          'player',
-          `retrieveCatalog: FETCH failed — code=${result.errorCode} reason="${result.reasonPhrase.phrase}"`,
-        )
-        throw new Error(`Catalog fetch failed: ${result.reasonPhrase.phrase}`)
-      }
-      logger.log('player', `retrieveCatalog: FETCH OK requestId=${result.requestId}`)
-      struct = {
-        trackName: 'catalog',
-        requestId: result.requestId,
-        source: result.stream,
-      }
-    }
-
-    // Pull the latest catalog object
-    const reader = struct.source.getReader()
-    this.#catalogReader = reader
-    let payload: Uint8Array | undefined
-    let objectsRead = 0
-    try {
-      while (!payload) {
-        const result = await reader.read()
-        if (this.#disposed) throw disposedError()
-        if (result.done) {
-          logger.error('player', `retrieveCatalog: stream closed after ${objectsRead} object(s) — no catalog data`)
-          throw new Error('Catalog stream closed unexpectedly while waiting for data')
-        }
-        const value = result.value
-        objectsRead++
-        if (value.isEndOfGroup()) {
-          logger.debug('player', `retrieveCatalog: skipping end-of-group object (#${objectsRead})`)
-          continue
-        }
-        if (!value.payload) {
-          logger.warn('player', 'Received catalog object without payload, ignoring')
-          continue
-        }
-        logger.log(
-          'player',
-          `retrieveCatalog: got catalog payload — ${value.payload.byteLength}B (after ${objectsRead} read(s))`,
-        )
-        payload = value.payload
-      }
-    } finally {
-      this.#catalogReader = null
-      reader.releaseLock()
-    }
-
-    // Parse and store the catalog; the copy holds exactly the payload, whatever buffer it is a view of
-    const catalog = CMSFCatalog.from(payload.slice().buffer)
-    this.#catalogPayload = payload
-    const tracks = catalog.getTracks()
-    logger.log(
-      'player',
-      `retrieveCatalog: parsed ${tracks.length} track(s): ${tracks.map((t) => `${t.name}(${t.role})`).join(', ')}`,
-    )
-
-    if (this.#options.receiveCatalogViaSubscribe) await this.#unsubscribe(struct.requestId)
-    return catalog
   }
 
   async #subscribe(params: SubscribeOptions): Promise<MOQStreamStruct> {

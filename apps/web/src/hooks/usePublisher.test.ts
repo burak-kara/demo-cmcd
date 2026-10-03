@@ -331,8 +331,8 @@ describe('usePublisher', () => {
         hook.current().onNamespaceChange('moqtail/x-y');
       });
 
-      const msfUrl = buildMsfUrl('moqt://relay.test', 'moqtail/x-y');
-      expect(msfUrl).not.toBe('');
+      const msfUrl = buildMsfUrl('moqt://relay.test', 'moqtail/x-y', 'catalog');
+      expect(msfUrl).toBe('moqt://relay.test#msf:moqtail-x.2dy--catalog');
       expect(hook.current().watchUrl).toBe(
         `${location.origin}${location.pathname}?url=${encodeURIComponent(msfUrl)}`,
       );

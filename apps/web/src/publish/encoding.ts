@@ -68,7 +68,12 @@ export const SILENT_AUDIO_CONFIG = {
   opus: { frameDuration: OPUS_FRAME_US },
 } satisfies AudioEncoderConfig & { codec: 'opus' };
 
-export const CATALOG_INTERVAL_MS = 1000;
+/**
+ * How often an unchanged catalog is published again. Viewers get the latest one with a Joining
+ * FETCH (MSF-01 §5), so this only refreshes it for caches that may have dropped it (§5: "after a
+ * period of time has passed such that the catalog object might fall out of cache").
+ */
+export const CATALOG_INTERVAL_MS = 10_000;
 
 /** Seconds between keyframes, i.e. the group duration a viewer waits for at most to join. */
 export const KEYFRAME_INTERVAL_S = { camera: 2, screen: 2, test: 1 } as const;

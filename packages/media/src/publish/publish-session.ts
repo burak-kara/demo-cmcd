@@ -16,7 +16,7 @@
 
 import { logger, MOQtailClient, RequestError, Tuple } from 'moqtail'
 import { closeClient } from '../relay-connection'
-import { TrackChannel, type PublishClient } from './track-channel'
+import { TrackChannel, type PublishClient, type TrackChannelOptions } from './track-channel'
 
 export interface PublishSessionOptions {
   /** Called once when the connection ends other than by {@link PublishSession.close}, e.g. the relay went away. */
@@ -52,8 +52,8 @@ export class PublishSession {
     return new PublishSession(client, namespace, onClosed)
   }
 
-  track(name: string, priority: number): Promise<TrackChannel> {
-    return TrackChannel.publish(this.#client, this.#namespace, name, priority)
+  track(name: string, priority: number, options?: TrackChannelOptions): Promise<TrackChannel> {
+    return TrackChannel.publish(this.#client, this.#namespace, name, priority, options)
   }
 
   async close(): Promise<void> {

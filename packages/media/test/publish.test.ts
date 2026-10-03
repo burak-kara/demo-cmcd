@@ -38,8 +38,8 @@ class FakeClient {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-const channel = (client: FakeClient) =>
-  TrackChannel.publish(client as unknown as PublishClient, 'moqtail/red-fox', 'video', 1)
+const channel = (client: FakeClient, startWhen?: () => boolean) =>
+  TrackChannel.publish(client as unknown as PublishClient, 'moqtail/red-fox', 'video', 1, startWhen && { startWhen })
 const locations = (client: FakeClient) => client.objects.map((o) => `${o.location.group}:${o.location.object}`)
 
 describe('TrackChannel', () => {
@@ -51,6 +51,35 @@ describe('TrackChannel', () => {
     track.push(new Uint8Array([3]), { newGroup: true })
     await flush()
     expect(locations(client)).toEqual(['0:0', '0:1', '1:0'])
+  })
+
+  it('starts its groups at firstGroup', async () => {
+    const client = new FakeClient()
+    const first = 1_759_500_000_000n
+    const track = await TrackChannel.publish(client as unknown as PublishClient, 'moqtail/red-fox', 'video', 1, {
+      firstGroup: first,
+    })
+    expect(() => track.push(new Uint8Array([0]), { newGroup: false })).toThrow('start a group')
+    track.push(new Uint8Array([1]), { newGroup: true })
+    track.push(new Uint8Array([2]), { newGroup: false })
+    track.push(new Uint8Array([3]), { newGroup: true })
+    await flush()
+    expect(locations(client)).toEqual([`${first}:0`, `${first}:1`, `${first + 1n}:0`])
+  })
+
+  it('drops whole groups until it may start', async () => {
+    const client = new FakeClient()
+    let ready = false
+    const track = await channel(client, () => ready)
+    track.push(new Uint8Array([1]), { newGroup: true })
+    ready = true
+    // The rest of the dropped group is dropped too.
+    track.push(new Uint8Array([2]), { newGroup: false })
+    track.push(new Uint8Array([3]), { newGroup: true })
+    track.push(new Uint8Array([4]), { newGroup: false })
+    await flush()
+    expect(locations(client)).toEqual(['0:0', '0:1'])
+    expect(client.objects.map((o) => o.payload![0])).toEqual([3, 4])
   })
 
   it('requires the first object to start a group', async () => {
@@ -84,19 +113,51 @@ describe('TrackChannel', () => {
 })
 
 describe('CatalogPublisher', () => {
-  it('publishes only once every track has its init data', async () => {
+  const catalog = (): PublisherCatalog => ({
+    version: 'draft-01',
+    tracks: [
+      { name: 'video', role: 'video', packaging: 'cmaf', isLive: true, codec: 'avc1.640028' },
+      { name: 'audio', role: 'audio', packaging: 'cmaf', isLive: true, codec: 'opus' },
+    ],
+  })
+  const sent = (client: FakeClient, index: number) =>
+    JSON.parse(new TextDecoder().decode(client.objects[index]!.payload!)) as Record<string, unknown>
+
+  it('carries init data in the initDataList, named by each track (CMSF-01 §3.1)', async () => {
     const client = new FakeClient()
-    const catalog: PublisherCatalog = {
-      version: 'draft-01',
-      tracks: [{ name: 'video', role: 'video', packaging: 'cmaf', codec: 'avc1.640028' }],
-    }
-    const publisher = new CatalogPublisher(await channel(client), catalog)
-    expect(publisher.publish()).toBe(false)
+    const publisher = new CatalogPublisher(await channel(client), catalog())
     publisher.setInitData('video', new Uint8Array([0, 1, 2]))
+    expect(publisher.publish()).toBe(false)
+    expect(publisher.published).toBe(false)
+    publisher.setInitData('audio', new Uint8Array([3, 4]))
     expect(publisher.publish()).toBe(true)
+    expect(publisher.published).toBe(true)
     await flush()
-    const sent = JSON.parse(new TextDecoder().decode(client.objects[0]!.payload!))
-    expect(sent.tracks[0].initData).toBe('AAEC')
+    const payload = sent(client, 0)
+    expect(payload['tracks']).toMatchObject([
+      { name: 'video', initRef: 'video-init' },
+      { name: 'audio', initRef: 'audio-init' },
+    ])
+    expect(payload['initDataList']).toEqual([
+      { id: 'video-init', type: 'inline', data: 'AAEC' },
+      { id: 'audio-init', type: 'inline', data: 'AwQ=' },
+    ])
+    // After the tracks (MSF-01 §5.1.7); no per-track initData.
+    expect(Object.keys(payload).at(-1)).toBe('initDataList')
+    expect((payload['tracks'] as Record<string, unknown>[])[0]).not.toHaveProperty('initData')
+  })
+
+  it('publishes as soon as the last init segment completes a started catalog', async () => {
+    const client = new FakeClient()
+    const publisher = new CatalogPublisher(await channel(client), catalog())
+    publisher.start(60_000)
+    publisher.setInitData('video', new Uint8Array([0]))
+    expect(publisher.published).toBe(false)
+    publisher.setInitData('audio', new Uint8Array([1]))
+    expect(publisher.published).toBe(true)
+    publisher.stop()
+    await flush()
+    expect(client.objects).toHaveLength(1)
   })
 })
 

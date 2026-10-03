@@ -51,11 +51,12 @@ function PublishIdleCard() {
         <ul className="space-y-1.5 text-xs text-neutral-500">
           <li className="flex items-start gap-2">
             <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500" />
-            Camera and screen share are composited into a single video track (PiP when both active)
+            Camera, screen share and Test Source each publish their own tracks
           </li>
           <li className="flex items-start gap-2">
             <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-teal-500" />
-            Catalog is published every second in CMSF format — compatible with the Watch tab
+            Catalog in CMSF-01 format, sent once complete and refreshed every 10 s; viewers fetch
+            the latest at once
           </li>
           <li className="flex items-start gap-2">
             <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />

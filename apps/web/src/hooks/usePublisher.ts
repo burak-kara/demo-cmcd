@@ -37,8 +37,9 @@ function generateNamespace(): string {
   return `moqtail/${slug}`;
 }
 
+/** The watch link: an MSF URL naming the catalog track (MSF-01 §11.1). */
 function getWatchUrl(relayUrl: string, namespace: string): string {
-  const msfUrl = buildMsfUrl(relayUrl, namespace);
+  const msfUrl = buildMsfUrl(relayUrl, namespace, 'catalog');
   if (!msfUrl) return '';
   const base = window.location.origin + window.location.pathname;
   return `${base}?url=${encodeURIComponent(msfUrl)}`;

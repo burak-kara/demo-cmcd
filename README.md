@@ -17,6 +17,20 @@ publisher ──── catalog, media ────► relay ◄═══ one Web
                                       └──► ClickHouse ──► Grafana (deploy/)
 ```
 
+## Catalog and media
+
+- **Publisher.** **Go Live** announces the namespace and publishes a `catalog` track and the tracks of each source ([Sources](#sources)).
+  - Media is CMAF, as CMSF-01 packages it: each object holds one CMAF chunk (a video frame, or a few Opus packets), and each group starts with a keyframe.
+  - Each track's init segment is in the catalog's `initDataList`, named by the track's `initRef` (CMSF-01 §3.1). Every media track is marked `isLive`.
+  - The catalog goes out as soon as every track has its init segment, and no media object goes before it (MSF-01 §11.2). An unchanged catalog is sent again every 10 s, for caches.
+  - Group IDs start at the wall clock in ms, so a later **Go Live** under the same namespace continues above the earlier groups (MSF-01 §6.1).
+- **Viewer.** **Connect** opens one session to the relay and subscribes once to the catalog, with a Joining FETCH from offset 0 (MSF-01 §5).
+  - The latest catalog arrives at once: 30–42 ms after **Connect** against the local relay.
+  - Later catalogs come over the subscription and refresh the track list.
+  - Track switches play from the catalog the session already holds.
+  - The viewer reads catalogs of version `draft-01` only (MSF-01 §5.1.1).
+- **Watch URL.** The app's address with `?url=` and an MSF URL that names the catalog track: `moqt://<relay>#msf:<namespace>--catalog` (MSF-01 §11.1).
+
 ## How viewers report CMCD
 
 ### Targets
@@ -40,10 +54,12 @@ MSF-01 §5.2.36 decides where a viewer publishes each track: with a `connectionU
 | Collector | catalog, media                    | `cmcd/collector/…`                    |
 | Both      | catalog, media, `cmcd/relay/…`    | `cmcd/collector/…`                    |
 
-- The viewer opens its relay session on **Connect** and keeps it across track switches. On a new **Connect** or a reset, it closes the session only after the CMCD session has sent its last report and PUBLISH_DONE.
+- The viewer opens its relay session on **Connect** and keeps it, with its one catalog subscription, across track switches. On a new **Connect** or a reset, it closes the session only after the CMCD session has sent its last report and PUBLISH_DONE. The demo closes the WebTransport session itself, as the pinned library's `disconnect()` leaves it open; so does the Collector target.
 - If the relay session ends, playback stops with an error, and the targets still connected report `e` with `ec` `RELAY_CONNECTION_LOST`, then `sta=f`; the Relay target ends with the session (see [Known limitations](#known-limitations)).
 - The publisher has one session to the relay. The collector has one raw-QUIC connection to it (ALPN `moqt-18`), which carries every viewer's Relay target.
-- Measured with `dev/e2e/hidden-viewer.mjs` (`TARGETS=relay` and `both`): the relay sees one WebTransport session for the publisher and one per viewer.
+- Measured with `dev/e2e/hidden-viewer.mjs`:
+  - with `TARGETS=relay` and `both`, the relay sees one WebTransport session for the publisher and one per viewer;
+  - with `RECONNECTS`, each new **Connect** ends the previous session at the relay and at the collector.
 
 ### Duplicate reports
 
@@ -51,16 +67,16 @@ With both targets, a viewer sends every report twice, once per target, with the 
 
 ## Layout
 
-| Path                   | Contents                                                                                                  |
-| ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                   |
-| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](apps/collector/README.md)) |
-| `packages/msf`         | MSF catalog extensions and MSF URLs                                                                       |
-| `packages/media`       | browser MOQT media: CMAF muxers, relay connection, player, live-edge buffer, publish pipeline             |
-| `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics               |
-| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                           |
-| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))       |
-| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                       |
+| Path                   | Contents                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                             |
+| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](apps/collector/README.md))           |
+| `packages/msf`         | the catalog fields the library's model lacks (publish tracks, init data, version) and MSF URLs                      |
+| `packages/media`       | browser MOQT media: CMAF muxers, relay connection, catalog subscription, player, live-edge buffer, publish pipeline |
+| `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics                         |
+| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                                     |
+| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))                 |
+| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                                 |
 
 `apps/web` began as a copy of MOQtail's `apps/client-js`.
 
@@ -141,7 +157,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 npm run format && cargo fmt --check
 ```
 
-`dev/e2e/hidden-viewer.mjs` runs a publisher and a viewer in hidden Chrome tabs against the local stack; its header lists the setup.
+`dev/e2e/hidden-viewer.mjs` runs a publisher and a viewer in hidden Chrome tabs against the local stack; its header lists the setup and options (track switches, reconnects, targets). Two collector tests need running services and are skipped by default: the ClickHouse round trip and a relay route load test ([collector README](apps/collector/README.md#development)).
 
 ## The moqtail pin
 
@@ -165,10 +181,10 @@ What the pinned MOQtail does not do yet is worked around here or listed below.
 - **One relay session per Connect.** The player and the Relay target share it ([Connections](#connections)). When it ends, or when moqtail-ts ends it after one failed request (it disconnects on any unexpected error in `subscribe`, `publish` and the like), playback stops with an error, reported as `ec` `RELAY_CONNECTION_LOST`, and the Relay target fails until the next **Connect**. A track switch does not reconnect.
 - **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
-- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself. Each track carries its CMAF header in its own `initData` field, which is what the library's model reads; CMSF-01 §3.1 requires an `initDataList` entry referenced by the track's `initRef` instead, so other CMSF players find no init data.
+- **Catalog fields.** The library's catalog model drops `publishTracks`, `isLive` and the audio `samplerate` / `channelConfig`, and knows only a per-track `initData`, where CMSF-01 §3.1 puts init segments in an `initDataList` that tracks name by `initRef`. `packages/msf` reads and writes these fields itself, and checks the catalog version.
 - **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
-- **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session: it reads the catalog again (the publisher sends it every second), creates a new MediaSource and subscribes to the chosen tracks, instead of changing subscriptions in place. The `s` state after a switch, and any switch time derived from the reports, include that catalog wait; do not present them as the cost of a MOQT subscription change. The pinned relay refuses a second subscription to a track on one session (`DuplicateSubscription`), and an unsubscribe can arrive after the next player's subscribe; the catalog wait keeps them apart, and runs of 300 ms switches saw no refusal, but it is not guaranteed.
+- **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session, from the catalog the session already holds (one catalog subscription per **Connect**, MSF-01 §5): it creates a new MediaSource and subscribes to the chosen tracks again, instead of changing subscriptions in place. The `s` state after a switch includes that rebuild, not only a MOQT subscription change. The pinned relay refuses a second subscription to a track on one session (`DuplicateSubscription`), and an unsubscribe can still be in flight when the next player subscribes to the same track; runs of 10 switches 300 ms and 50 ms apart and a 30-switch soak saw no refusal, but it is not guaranteed.
 - **Audio pairing.** The viewer plays the first audio track of the catalog, whatever video it plays: with several sources, a camera viewer gets `screen-audio` or `test-audio`.
 - **Stop sharing.** When the browser ends a screen share, `screen` and `screen-audio` stop, but the publisher stays live and its catalog still lists them.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.

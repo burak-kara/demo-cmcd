@@ -15,6 +15,7 @@
  */
 
 export * from './append'
+export * from './catalog-subscription'
 export * from './cmaf-muxer'
 export * from './group-sequencer'
 export * from './loc'

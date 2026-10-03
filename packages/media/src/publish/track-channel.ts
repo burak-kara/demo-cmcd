@@ -48,22 +48,47 @@ export interface PushOptions {
   keyFrame?: boolean
 }
 
+export interface TrackChannelOptions {
+  /**
+   * The first group's ID (default 0). A publisher that restarts must start above every group it
+   * published before under the same name (MSF-01 §6.1), e.g. at the wall clock in ms.
+   */
+  firstGroup?: bigint
+  /**
+   * Whether the track may start. Until it returns true, every group is dropped whole: a media
+   * track waits for the catalog (MSF-01 §11.2).
+   */
+  startWhen?: () => boolean
+}
+
 /**
- * One published track: numbers groups (from 0) and objects, adds the LOC properties, and hands
- * each object to the library's live track source.
+ * One published track: numbers groups (from `firstGroup`, then by 1) and objects, adds the LOC
+ * properties, and hands each object to the library's live track source.
  */
 export class TrackChannel {
   readonly #ftn: FullTrackName
   readonly #priority: number
   readonly #controller: ReadableStreamDefaultController<MoqtObject>
-  #group = -1n
+  readonly #startWhen: (() => boolean) | undefined
+  #started: boolean
+  /** The current group's ID; before the first group, the one before `firstGroup`. */
+  #group: bigint
+  #inGroup = false
   #object = 0n
   #closed = false
 
-  private constructor(ftn: FullTrackName, priority: number, controller: ReadableStreamDefaultController<MoqtObject>) {
+  private constructor(
+    ftn: FullTrackName,
+    priority: number,
+    controller: ReadableStreamDefaultController<MoqtObject>,
+    { firstGroup = 0n, startWhen }: TrackChannelOptions,
+  ) {
     this.#ftn = ftn
     this.#priority = priority
     this.#controller = controller
+    this.#startWhen = startWhen
+    this.#started = startWhen === undefined
+    this.#group = firstGroup - 1n
   }
 
   /** Adds the track to `client` and PUBLISHes it. Throws when the PUBLISH is rejected. */
@@ -72,6 +97,7 @@ export class TrackChannel {
     namespace: string,
     name: string,
     priority: number,
+    options: TrackChannelOptions = {},
   ): Promise<TrackChannel> {
     const ftn = FullTrackName.tryNew(namespace, name)
     let controller!: ReadableStreamDefaultController<MoqtObject>
@@ -86,15 +112,21 @@ export class TrackChannel {
     if (result instanceof RequestError) {
       throw new Error(`PUBLISH ${namespace}/${name} rejected: ${result.reasonPhrase.phrase}`)
     }
-    return new TrackChannel(ftn, priority, controller)
+    return new TrackChannel(ftn, priority, controller, options)
   }
 
   push(payload: Uint8Array, options: PushOptions): void {
     if (this.#closed) return
+    if (!this.#started) {
+      // Only a new group can start the track; the rest of a dropped group is dropped too.
+      if (!options.newGroup || !this.#startWhen?.()) return
+      this.#started = true
+    }
     if (options.newGroup) {
       this.#group++
       this.#object = 0n
-    } else if (this.#group < 0n) {
+      this.#inGroup = true
+    } else if (!this.#inGroup) {
       throw new Error('the first object of a track must start a group')
     }
     const properties = new LOCProperties()

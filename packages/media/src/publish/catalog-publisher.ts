@@ -23,22 +23,42 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-/** Publishes a catalog as one group per update, repeated so late joiners get a fresh copy. */
+/**
+ * Publishes a catalog as one group per update: as soon as it is complete, then repeated so
+ * late joiners get a fresh copy.
+ */
 export class CatalogPublisher {
   readonly #channel: TrackChannel
   readonly #catalog: PublisherCatalog
   #timer: ReturnType<typeof setInterval> | undefined
+  #started = false
+  #published = false
 
   constructor(channel: TrackChannel, catalog: PublisherCatalog) {
     this.#channel = channel
     this.#catalog = catalog
   }
 
-  /** Records a track's init segment, carried base64-encoded in `initData`. */
+  /** Whether the catalog has been published: media may follow (MSF-01 §11.2). */
+  get published(): boolean {
+    return this.#published
+  }
+
+  /**
+   * Records a track's init segment as an inline `initDataList` entry that the track's `initRef`
+   * names (draft-ietf-moq-cmsf-01 §3.1). Publishes the catalog at once if this completes it.
+   */
   setInitData(trackName: string, init: Uint8Array): void {
     const track = this.#catalog.tracks.find((t) => t.name === trackName)
     if (!track) throw new Error(`no catalog track named ${trackName}`)
-    track.initData = toBase64(init)
+    const id = `${trackName}-init`
+    const entry = { id, type: 'inline' as const, data: toBase64(init) }
+    const list = (this.#catalog.initDataList ??= [])
+    const index = list.findIndex((e) => e.id === id)
+    if (index === -1) list.push(entry)
+    else list[index] = entry
+    track.initRef = id
+    if (this.#started && !this.#published) this.publish()
   }
 
   /**
@@ -46,12 +66,16 @@ export class CatalogPublisher {
    * start a track without it. Returns whether it was published.
    */
   publish(): boolean {
-    if (this.#catalog.tracks.some((t) => t.initData === undefined)) return false
-    this.#channel.push(new TextEncoder().encode(JSON.stringify(this.#catalog)), { newGroup: true })
+    if (this.#catalog.tracks.some((t) => t.initRef === undefined)) return false
+    // initDataList goes after the tracks (MSF-01 §5.1.7).
+    const { initDataList, ...rest } = this.#catalog
+    this.#channel.push(new TextEncoder().encode(JSON.stringify({ ...rest, initDataList })), { newGroup: true })
+    this.#published = true
     return true
   }
 
   start(intervalMs: number): void {
+    this.#started = true
     this.publish()
     this.#timer = setInterval(() => this.publish(), intervalMs)
   }

@@ -19,7 +19,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { cmcdPublishTrack } from '@demo-cmcd/cmcd';
 import { buildMsfUrl } from '@demo-cmcd/msf';
-import type { PlayerOptions, RelayConnection } from '@demo-cmcd/media';
+import type { Catalog, PlayerOptions, RelayConnection } from '@demo-cmcd/media';
 import { renderHook } from '@/test/render-hook';
 import { FakeCmcdSession, fakeSessions } from '@/test/fake-cmcd-session';
 import { usePlayback } from './usePlayback';
@@ -30,7 +30,10 @@ interface FakeConnection extends RelayConnection {
   end(reason: unknown): void;
 }
 
-/** What every fake Player and MSEBuffer did; `catalog` is what the next `initialize` returns. */
+/**
+ * What every fake Player, MSEBuffer and CatalogSubscription did; `catalog` is the catalog every
+ * subscription delivers first.
+ */
 const media = vi.hoisted(() => ({
   connections: [] as FakeConnection[],
   /** While set, every `connectRelay` waits for it. */
@@ -38,14 +41,18 @@ const media = vi.hoisted(() => ({
   players: [] as {
     options: PlayerOptions;
     calls: string[];
-    failNext: Partial<Record<'initialize' | 'startMedia', Error>>;
+    failNext: Partial<Record<'startMedia', Error>>;
   }[],
+  /** Each catalog subscription; `update` delivers a newer catalog, `end` ends it. */
+  subscriptions: [] as { update(payload: Uint8Array): void; end(): void }[],
+  /** Failures for the catalog subscription opened next. */
+  catalogFailNext: {} as { open?: Error; first?: Error },
   buffers: [] as { disposed: boolean }[],
   /** Shared call log of every player, to check ordering across players. */
   log: [] as string[],
-  catalog: { payload: new Uint8Array() },
+  catalog: { payload: new Uint8Array() as Uint8Array },
   /** Failures for the player created next. */
-  failNext: {} as Partial<Record<'initialize' | 'startMedia', Error>>,
+  failNext: {} as Partial<Record<'startMedia', Error>>,
   /** While set, every `dispose` waits for it (a slow unsubscribe and disconnect). */
   holdDispose: null as Promise<void> | null,
   /** While set, every `attachMedia` waits for it. */
@@ -65,15 +72,8 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     #call(name: string) {
       this.entry.calls.push(name);
       media.log.push(`${media.players.indexOf(this.entry)}:${name}`);
-      const failure = this.entry.failNext[name as 'initialize' | 'startMedia'];
+      const failure = this.entry.failNext[name as 'startMedia'];
       if (failure) throw failure;
-    }
-    get catalogPayload() {
-      return media.catalog.payload;
-    }
-    async initialize() {
-      this.#call('initialize');
-      return Catalog.from(media.catalog.payload.slice().buffer);
     }
     async attachMedia() {
       this.#call('attachMedia');
@@ -91,6 +91,50 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     }
     bufferLengthsMs() {
       return {};
+    }
+  }
+  const catalogOf = (payload: Uint8Array, group: bigint): Catalog => ({
+    model: Catalog.from(payload.slice().buffer),
+    payload,
+    initData: new Map(),
+    group,
+  });
+  class CatalogSubscription {
+    #latest: Catalog = catalogOf(media.catalog.payload, 0n);
+    #ended = false;
+    readonly #failFirst = media.catalogFailNext.first;
+    readonly #listeners = new Set<(catalog: Catalog) => void>();
+    static async open() {
+      const { open } = media.catalogFailNext;
+      if (open) {
+        media.catalogFailNext = {};
+        throw open;
+      }
+      const subscription = new CatalogSubscription();
+      media.catalogFailNext = {};
+      media.subscriptions.push({
+        update: payload => {
+          subscription.#latest = catalogOf(payload, subscription.#latest.group + 1n);
+          for (const listener of subscription.#listeners) listener(subscription.#latest);
+        },
+        end: () => {
+          subscription.#ended = true;
+        },
+      });
+      return subscription;
+    }
+    get first() {
+      return this.#failFirst ? Promise.reject(this.#failFirst) : Promise.resolve(this.#latest);
+    }
+    get latest() {
+      return this.#failFirst ? null : this.#latest;
+    }
+    get ended() {
+      return this.#ended;
+    }
+    onUpdate(listener: (catalog: Catalog) => void) {
+      this.#listeners.add(listener);
+      return () => this.#listeners.delete(listener);
     }
   }
   class MSEBuffer {
@@ -123,6 +167,7 @@ vi.mock('@demo-cmcd/media', async importOriginal => {
     ...(await importOriginal<typeof import('@demo-cmcd/media')>()),
     Player,
     MSEBuffer,
+    CatalogSubscription,
     connectRelay,
   };
 });
@@ -144,13 +189,17 @@ const VIDEO_LO = {
 const VIDEO_HI = { ...VIDEO_LO, name: 'hi', bitrate: 2_000_000 };
 const AUDIO = { name: 'a', packaging: 'cmaf', role: 'audio', codec: 'opus' };
 
-function useCatalog(tracks: object[]) {
+function catalogPayload(tracks: object[]): Uint8Array {
   const json = {
-    version: '1',
+    version: 'draft-01',
     tracks,
     publishTracks: [cmcdPublishTrack(NAMESPACE, ['lo', 'hi', 'a'])],
   };
-  media.catalog.payload = new TextEncoder().encode(JSON.stringify(json));
+  return new TextEncoder().encode(JSON.stringify(json));
+}
+
+function useCatalog(tracks: object[]) {
+  media.catalog.payload = catalogPayload(tracks);
 }
 
 function setup() {
@@ -194,6 +243,8 @@ describe('usePlayback', () => {
   afterEach(() => {
     render(null, document.body);
     media.players.length = 0;
+    media.subscriptions.length = 0;
+    media.catalogFailNext = {};
     media.buffers.length = 0;
     media.log.length = 0;
     media.failNext = {};
@@ -226,7 +277,6 @@ describe('usePlayback', () => {
     expect(hook.current().selectedVideo).toBe('hi');
     expect(hook.current().selectedAudio).toBe('a');
     expect(media.players[0]!.calls).toEqual([
-      'initialize',
       'attachMedia',
       'addMediaTrack:hi',
       'addMediaTrack:a',
@@ -302,7 +352,6 @@ describe('usePlayback', () => {
     ]);
     expect(media.buffers[0]!.disposed).toBe(true);
     expect(media.players[1]!.calls).toEqual([
-      'initialize',
       'attachMedia',
       'addMediaTrack:lo',
       'addMediaTrack:a',
@@ -322,6 +371,74 @@ describe('usePlayback', () => {
       { event: 'ps', sta: 's' },
       { event: 'bc', sta: 's' },
     ]);
+  });
+
+  it('subscribes to the catalog once per Connect, and a switch plays from it at once', async () => {
+    const { hook, track, connect, waitForStatus } = setup();
+    await connect();
+    act(() => hook.current().changeTrack(track('lo'), true));
+    await waitForStatus('playing');
+    expect(media.subscriptions).toHaveLength(1);
+    expect(media.players).toHaveLength(2);
+  });
+
+  it('refreshes the track list on a catalog update', async () => {
+    const { hook, connect } = setup();
+    await connect();
+    const mid = { ...VIDEO_LO, name: 'mid', bitrate: 1_000_000 };
+    act(() => media.subscriptions[0]!.update(catalogPayload([VIDEO_LO, mid, VIDEO_HI, AUDIO])));
+    expect(hook.current().tracks.map(t => t.name)).toEqual(['hi', 'mid', 'lo', 'a']);
+    // Nothing selected left the catalog: playback goes on.
+    expect(media.players).toHaveLength(1);
+  });
+
+  it('stops a selected track that leaves the catalog', async () => {
+    const { hook, connect, waitForStatus } = setup();
+    await connect();
+    act(() => media.subscriptions[0]!.update(catalogPayload([VIDEO_LO, VIDEO_HI])));
+    await waitForStatus('playing');
+    await settle();
+    expect(hook.current().selectedVideo).toBe('hi');
+    expect(hook.current().selectedAudio).toBeNull();
+    expect(media.players[1]!.calls).toEqual(['attachMedia', 'addMediaTrack:hi', 'startMedia']);
+  });
+
+  it('fails Connect when the catalog subscription is refused', async () => {
+    media.catalogFailNext = { open: new Error('Catalog subscription refused: no track') };
+    const { hook, connect } = setup();
+    await connect();
+    expect(hook.current().status).toBe('error');
+    expect(hook.current().error).toBe('Catalog subscription refused: no track');
+    expect(media.players).toHaveLength(0);
+  });
+
+  it('fails Connect when the first catalog is refused', async () => {
+    media.catalogFailNext = { first: new Error('unsupported catalog version "1"') };
+    const { hook, connect } = setup();
+    await connect();
+    expect(hook.current().status).toBe('error');
+    expect(hook.current().error).toBe('unsupported catalog version "1"');
+  });
+
+  it('subscribes to the catalog again when the relay ended the subscription', async () => {
+    const { hook, track, connect, waitForStatus } = setup();
+    await connect();
+    act(() => media.subscriptions[0]!.end());
+    act(() => hook.current().changeTrack(track('lo'), true));
+    await waitForStatus('playing');
+    expect(media.subscriptions).toHaveLength(2);
+    expect(media.connections).toHaveLength(1);
+  });
+
+  it('reports a bitrate change of the selected track from a catalog update', async () => {
+    const { connect, videoRef } = setup();
+    await connect();
+    videoRef.current!.dispatchEvent(new Event('playing'));
+    const faster = { ...VIDEO_HI, bitrate: 3_000_000 };
+    act(() => media.subscriptions[0]!.update(catalogPayload([VIDEO_LO, faster, AUDIO])));
+    await settle();
+    expect(session().reports.at(-1)).toMatchObject({ event: 'bc' });
+    expect(media.players).toHaveLength(1);
   });
 
   it('connects once per Connect and shares the connection with the Relay target', async () => {

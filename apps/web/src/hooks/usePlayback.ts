@@ -18,7 +18,14 @@ import { useState, useRef, useCallback, useEffect } from 'preact/hooks';
 import type { RefObject } from 'preact';
 import type { CmcdTargetView } from '@demo-cmcd/cmcd';
 import { parseMsfUrl } from '@demo-cmcd/msf';
-import { connectRelay, MSEBuffer, Player, type RelayConnection } from '@demo-cmcd/media';
+import {
+  CatalogSubscription,
+  connectRelay,
+  MSEBuffer,
+  Player,
+  type Catalog,
+  type RelayConnection,
+} from '@demo-cmcd/media';
 import { logger, Tuple, type CMSFTrack } from 'moqtail';
 import type { Status, Track } from '@/types';
 import { DEFAULT_RELAY_URL } from '@/config';
@@ -65,6 +72,28 @@ interface RelayEpoch {
   url: string;
   namespace: string;
   ready: Promise<RelayConnection>;
+  /**
+   * The namespace's catalog, subscribed once for the whole session (MSF-01 §5), and again only
+   * if the relay ends the subscription.
+   */
+  catalog: Promise<CatalogSubscription>;
+  /** Receives the catalog updates of this Connect. */
+  onCatalog: (catalog: Catalog) => void;
+}
+
+/** Subscribes to the catalog of `namespace`; `onUpdate` receives its updates. */
+function subscribeCatalog(
+  connection: RelayConnection,
+  namespace: string,
+  onUpdate: (catalog: Catalog) => void,
+): Promise<CatalogSubscription> {
+  const subscribed = CatalogSubscription.open(connection.client, Tuple.fromUtf8Path(namespace));
+  // A refused subscription is reported where the Connect or switch awaits it.
+  subscribed.then(
+    subscription => subscription.onUpdate(onUpdate),
+    () => {},
+  );
+  return subscribed;
 }
 
 export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playback {
@@ -82,6 +111,9 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
   // Connect, a track switch and reset each start a new generation; an older one that resumes
   // after an await stops there, so it neither plays nor reports over the newer one.
   const generationRef = useRef(0);
+  // What a catalog update does, with this render's selection (set below, once startPlayback
+  // exists).
+  const catalogUpdateRef = useRef<(catalog: Catalog) => void>(() => {});
 
   const {
     targets: cmcdTargets,
@@ -126,14 +158,20 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
   // Opens the relay session of a new Connect. Set at once, before any await: a track switch
   // that replaces the Connect while it runs plays on this session.
   const openEpoch = useCallback((): RelayEpoch => {
+    const ready = connectRelay(relayUrl, {
+      onBytesReceived: bytes => {
+        if (epochRef.current === epoch) metrics()?.onBytesReceived(bytes);
+      },
+    });
+    const onCatalog = (catalog: Catalog) => {
+      if (epochRef.current === epoch) catalogUpdateRef.current(catalog);
+    };
     const epoch: RelayEpoch = {
       url: relayUrl,
       namespace,
-      ready: connectRelay(relayUrl, {
-        onBytesReceived: bytes => {
-          if (epochRef.current === epoch) metrics()?.onBytesReceived(bytes);
-        },
-      }),
+      ready,
+      catalog: ready.then(connection => subscribeCatalog(connection, namespace, onCatalog)),
+      onCatalog,
     };
     epochRef.current = epoch;
     epoch.ready.then(
@@ -175,11 +213,21 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
 
       logger.log('app', `initializePlaybackSession: relay="${epoch.url}" ns="${epoch.namespace}"`);
       const connection = await epoch.ready;
+      if (!isCurrent()) return null;
+      // A switch plays from the newest catalog at once; a Connect waits for the first one.
+      let subscription = await epoch.catalog;
+      if (subscription.ended) {
+        // The relay ended it (the publisher stopped, say): its catalog may be stale.
+        logger.log('app', 'catalog subscription ended: subscribing again');
+        epoch.catalog = subscribeCatalog(connection, epoch.namespace, epoch.onCatalog);
+        subscription = await epoch.catalog;
+      }
+      const catalog = subscription.latest ?? (await subscription.first);
       if (!isCurrent() || !videoRef.current) return null;
       const player = new Player({
         client: connection.client,
         namespace: Tuple.fromUtf8Path(epoch.namespace),
-        receiveCatalogViaSubscribe: true,
+        catalog,
         onMediaAppended: info => {
           if (isCurrent()) metrics()?.onMediaAppended(info);
         },
@@ -193,9 +241,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
       playerRef.current = player;
       metrics()?.attach(player);
 
-      const catalog = await player.initialize();
-      if (!isCurrent()) return null;
-      const allTracks = sortTracks(catalog.getTracks());
+      const allTracks = sortTracks(catalog.model.getTracks());
       logger.log(
         'app',
         `initializePlaybackSession: ${allTracks.length} track(s): ${allTracks.map(t => `${t.name}(${t.role})`).join(', ')}`,
@@ -233,7 +279,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
       if (!session) return;
 
       const { player, allTracks, catalog, connection } = session;
-      startCmcd(catalog, player.catalogPayload, connection);
+      startCmcd(catalog.model, catalog.payload, connection);
 
       const firstVideo = allTracks.find(t => t.role === 'video');
       const firstAudio = allTracks.find(t => t.role === 'audio');
@@ -310,7 +356,7 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
         if (!session) return;
 
         const { player, allTracks, catalog, connection } = session;
-        startCmcd(catalog, player.catalogPayload, connection);
+        startCmcd(catalog.model, catalog.payload, connection);
         metrics()?.setTracks(allTracks, {
           video: allTracks.find(t => t.name === videoTrack),
           audio: allTracks.find(t => t.name === audioTrack),
@@ -337,6 +383,32 @@ export function usePlayback(videoRef: RefObject<HTMLVideoElement | null>): Playb
     },
     [videoRef, disposePlayer, initializePlaybackSession, metrics, beginCmcd, startCmcd],
   );
+
+  // A catalog update refreshes the track list; a selected track that left it stops playing.
+  // CMCD keeps the publish tracks of the catalog it started with.
+  catalogUpdateRef.current = (catalog: Catalog) => {
+    const allTracks = sortTracks(catalog.model.getTracks());
+    setTracks(allTracks);
+    const listed = (name: string | null) =>
+      name !== null && allTracks.some(t => t.name === name) ? name : null;
+    const video = listed(selectedVideo);
+    const audio = listed(selectedAudio);
+    if (video === selectedVideo && audio === selectedAudio) {
+      // CMCD's bitrate list (tb, lb) and the selected bitrates follow the catalog.
+      metrics()?.setTracks(allTracks, {
+        video: allTracks.find(t => t.name === video),
+        audio: allTracks.find(t => t.name === audio),
+      });
+      return;
+    }
+    logger.warn(
+      'app',
+      `catalog update: ${[selectedVideo, selectedAudio].filter(n => n && !listed(n)).join(', ')} left the catalog`,
+    );
+    setSelectedVideo(video);
+    setSelectedAudio(audio);
+    void startPlayback(video, audio);
+  };
 
   const changeTrack = useCallback(
     (track: Track, checked: boolean) => {
