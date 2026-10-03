@@ -2,7 +2,7 @@
 
 Players watching a live MOQT stream report CMCD v2 (CTA-5004-B, Event Mode) back over MOQT, following [draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/): straight to a collector, through the relay, or both ([How viewers report CMCD](#how-viewers-report-cmcd)). The collector stores the reports in ClickHouse, and a Grafana dashboard shows them live.
 
-It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-18), pinned as a git submodule.
+It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-18), pinned as a git submodule. The catalog and media tracks follow the MOQT Streaming Format, draft-ietf-moq-msf-01, with CMAF-packaged media as draft-ietf-moq-cmsf-01 defines it. Where the demo departs from them is under [Known limitations](#known-limitations).
 
 ```
 publisher ──── catalog, media ────► relay ◄═══ one WebTransport session per viewer ═══► player
@@ -158,14 +158,14 @@ Once MOQtail publishes a draft-18 release, the submodule can give way to the npm
 
 ## Known limitations
 
-What the pinned MOQtail does not do yet is worked around here or listed below:
+What the pinned MOQtail does not do yet is worked around here or listed below.
 
 - **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes, so the player polls the publication until its last report is written (at most 6 s) before ending the track.
 - **CMCD through the relay is best effort.** The relay keeps no CMCD it received while no collector was subscribed: reports made while the collector is down, or before it subscribes, are lost, and the viewer's report count still includes them. The dashboard's **Reports per target** panel shows the gaps. The relay authorizes nothing, so any client can subscribe to every viewer's reports or publish fake ones.
 - **One relay session per Connect.** The player and the Relay target share it ([Connections](#connections)). When it ends, or when moqtail-ts ends it after one failed request (it disconnects on any unexpected error in `subscribe`, `publish` and the like), playback stops with an error, reported as `ec` `RELAY_CONNECTION_LOST`, and the Relay target fails until the next **Connect**. A track switch does not reconnect.
 - **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
-- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself.
+- **Catalog fields.** The library's catalog model drops `publishTracks` and the audio `samplerate` / `channelConfig`. `packages/msf` reads and writes them itself. Each track carries its CMAF header in its own `initData` field, which is what the library's model reads; CMSF-01 §3.1 requires an `initDataList` entry referenced by the track's `initRef` instead, so other CMSF players find no init data.
 - **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
 - **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session: it reads the catalog again (the publisher sends it every second), creates a new MediaSource and subscribes to the chosen tracks, instead of changing subscriptions in place. The `s` state after a switch, and any switch time derived from the reports, include that catalog wait; do not present them as the cost of a MOQT subscription change. The pinned relay refuses a second subscription to a track on one session (`DuplicateSubscription`), and an unsubscribe can arrive after the next player's subscribe; the catalog wait keeps them apart, and runs of 300 ms switches saw no refusal, but it is not guaranteed.

@@ -23,7 +23,8 @@ MOQtail is a git submodule at `vendor/moqtail`, pinned to a `moqtail/moqtail` ma
 (draft-ietf-moq-transport-18). Never edit files under `vendor/`: what the pinned library lacks is
 handled in this repo, and listed under "Known limitations" in `README.md`.
 
-The standards (CTA-5004-B, MSF, the CMCD event timeline draft) and the other
+The standards (MOQT draft-18, MSF-01, CMSF-01 for the CMAF media, CTA-5004-B, the CMCD event
+timeline draft) and the other
 local docs are not in git: `CLAUDE.local.md` lists them. Read it at session start.
 
 ## Conventions
