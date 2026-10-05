@@ -26,8 +26,9 @@
 // Window 1 opens on the Publish tab. Pick the sources and click Go Live: 5 s later the script opens
 // the watch tabs on the Watch URL, in split views [publish | watch 1], [watch 2 | watch 3], …, and
 // clicks Connect in each. Window 2 shows the dashboard. The dashboard window takes the top 70% of
-// the screen, window 1 the bottom 90%, in front. Close Chrome or press Ctrl-C to quit; the
-// temporary profile is removed.
+// the screen, window 1 the bottom 90%, in front. Press Ctrl-C to quit: the script closes the app
+// tabs one at a time, then Chrome, and removes the temporary profile. Closing Chrome yourself ends
+// every relay session at once, which can stall the relay (README.md, Known limitations).
 //
 // The profile is new, not --guest: guest mode disables extensions, and Chrome creates split views
 // only for an extension (chrome.tabs.create splitWithTabId). The script loads a generated one over
@@ -45,6 +46,10 @@ const APP_URL = process.env.APP_URL ?? 'http://localhost:5173/'
 const GRAFANA_URL = process.env.GRAFANA_URL ?? 'http://localhost:3000/d/cmcd'
 // From Go Live to opening the watch tabs.
 const WATCH_DELAY_MS = 5000
+// Between closing two app tabs on quit. The pinned relay can deadlock when two sessions that
+// published tracks end together; its cleanup of one takes a few ms.
+// The gap also keeps the ends apart when the relay finds a closed session only by its idle timeout.
+const CLOSE_GAP_MS = 1000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 await fetch(APP_URL).catch(() => {
   throw new Error(`nothing answers on ${APP_URL}: start the stack (README.md "Run it") or set APP_URL`)
@@ -87,7 +92,6 @@ chrome.on('exit', () => {
   rmSync(profile, { recursive: true, force: true })
   process.exit()
 })
-process.on('SIGINT', () => chrome.kill())
 
 // CDP over the pipe: JSON messages separated by NUL; sessionId addresses an attached target.
 let lastId = 0
@@ -139,11 +143,37 @@ const click = async ({ sessionId }, [x, y]) => {
     await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId)
 }
 
-// On a failure, Chrome closes and the exit handler removes the profile.
+// Closes the app tabs one at a time, watch tabs first (no viewer then reports the publisher going
+// away), then Chrome. Runs once; a second Ctrl-C kills Chrome at once.
+let publishTarget
+let quitting = false
+const quit = async () => {
+  if (quitting) return
+  quitting = true
+  try {
+    if (publishTarget === undefined) return
+    const pages = (await send('Target.getTargets')).targetInfos.filter(
+      (t) => t.type === 'page' && t.url.startsWith(APP_URL),
+    )
+    const order = [
+      ...pages.filter((t) => t.targetId !== publishTarget),
+      ...pages.filter((t) => t.targetId === publishTarget),
+    ]
+    for (const [i, { targetId }] of order.entries()) {
+      if (i > 0) await sleep(CLOSE_GAP_MS)
+      await send('Target.closeTarget', { targetId })
+    }
+  } finally {
+    chrome.kill()
+  }
+}
+process.on('SIGINT', () => (quitting ? chrome.kill() : quit()))
+
+// On a failure, quit() closes the tabs and Chrome, and the exit handler removes the profile.
 try {
   const { id: extensionId } = await send('Extensions.loadUnpacked', { path: extension })
   const tabs = await attach(await target((t) => t.url.startsWith(`chrome-extension://${extensionId}/`)))
-  const publishTarget = await target((t) => t.type === 'page' && t.url.startsWith(APP_URL))
+  publishTarget = await target((t) => t.type === 'page' && t.url.startsWith(APP_URL))
   const publish = await attach(publishTarget)
   await poll(publish, `(b => b && (b.click(), true))(${button('Publish')})`)
   const { targetId: dashboardTarget } = await send('Target.createTarget', {
@@ -218,9 +248,12 @@ try {
     console.log(`watch ${i + 1}/${TABS - 1}: ${status}`)
   }
   await send('Page.bringToFront', {}, publish.sessionId)
-  console.log('Close Chrome or press Ctrl-C to quit.')
+  console.log('Press Ctrl-C to quit (closing Chrome yourself can stall the relay).')
 } catch (err) {
-  console.error(err.message)
-  process.exitCode = 1
-  chrome.kill()
+  // While quitting, the steps above fail on the tabs quit() closes: not an error.
+  if (!quitting) {
+    console.error(err.message)
+    process.exitCode = 1
+  }
+  await quit()
 }
