@@ -55,15 +55,23 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
   Before committing, check that `git diff --cached --name-only` lists only your paths.
 - Change what a valid CMCD record is in `dev/conformance/cmcd/records.json` first, then fix
   whichever receiver fails (`packages/cmcd`, `apps/collector`).
+- `deploy/.env.development` (local secrets) is committed; `deploy/.env.production` (deployment
+  secrets) is ignored: never commit, print or log its values.
 
 ## Commands
 
 - `npm ci && npm run setup` builds the pinned moqtail TypeScript library; then `npm run build`,
   `npm test`. `/ci-local` runs every CI check locally.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
-- Two collector tests are `#[ignore]`d: the ClickHouse round trip (compose stack up) and the relay
-  route load test (a relay running); `apps/collector/README.md`, Development.
+- Three collector tests are `#[ignore]`d: the ClickHouse round trip and the users' privilege limits
+  (compose stack up), and the relay route load test (a relay running); `apps/collector/README.md`,
+  Development.
 - One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
+- Local stack: `docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d`;
+  the collector and the ClickHouse round trip run with the same file:
+  `(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD; exec cargo run -p cmcd-collector -- …)`,
+  exporting only what each process reads; `exec`, so `$!` is the collector's PID. Without the file,
+  compose creates the users with the default passwords (`cmcd`), and the collector cannot log in.
 - End-to-end (hidden tabs, CMCD in ClickHouse): `/e2e-hidden` runs `dev/e2e/hidden-viewer.mjs`
   with the relay, collector, vite and a throwaway Chrome.
 - Stop test servers by the PID recorded at start (`$!`), never by port.
@@ -82,5 +90,5 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - Target long-term maintainability: no hacks, no workarounds, no shortcuts. If a task is hard, ask for help or a design review.
 - Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic Preact. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
 - Write clean, readable, and maintainable code.
-- CMCD must report what the viewer sees: never alter or suppress reports to hide a pause or a
-  stall.
+- CMCD must report what the viewer sees: never alter or suppress reports to hide a pause or a stall.
+- Answer in `ASD-STE100` style: short, clear, complete, and correct. Avoid verbosity, repetition, and speculation.
