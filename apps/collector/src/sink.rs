@@ -238,6 +238,28 @@ mod tests {
     assert!(rx.try_recv().is_err());
   }
 
+  /// `https://` needs the client's TLS feature (`Cargo.toml`): without it, the client refuses the
+  /// URL before connecting ("scheme is not http"); with it, it tries to connect.
+  #[tokio::test]
+  async fn connects_to_an_https_url() {
+    let error = Client::default()
+      .with_url("https://127.0.0.1:1")
+      .query("SELECT 1")
+      .execute()
+      .await
+      .unwrap_err();
+    let mut causes = Vec::new();
+    let mut cause: Option<&dyn std::error::Error> = Some(&error);
+    while let Some(e) = cause {
+      causes.push(e.to_string());
+      cause = e.source();
+    }
+    assert!(
+      causes.iter().any(|c| c.contains("tcp connect error")),
+      "{causes:?}"
+    );
+  }
+
   /// Round trip through a real ClickHouse, e.g. the one in `deploy/compose.yaml`:
   /// `CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored`.
   #[tokio::test]

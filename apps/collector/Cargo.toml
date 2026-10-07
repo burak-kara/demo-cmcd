@@ -8,7 +8,10 @@ build = "build.rs"
 anyhow = "1.0.97"
 bytes = "1.10.1"
 clap = { version = "4.5.40", features = ["derive"] }
-clickhouse = { version = "0.15", features = ["inserter"] }
+# TLS through rustls with ring, the provider wtransport and quinn use: `rustls-tls` would add
+# aws-lc-rs as a second one. The roots are Mozilla's, built in (webpki-roots): native roots make
+# the client panic at startup on a host without CA certificates, even for `http://`.
+clickhouse = { version = "0.15", features = ["inserter", "rustls-tls-ring", "rustls-tls-webpki-roots"] }
 moqtail = { path = "../../vendor/moqtail/libs/moqtail-rs" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.140"
