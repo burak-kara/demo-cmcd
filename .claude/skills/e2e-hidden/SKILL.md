@@ -44,10 +44,10 @@ Optional arguments (environment of step 4):
 2. Start, each in the background with its output in the temp directory, recording PIDs:
    - relay:
      `cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- --host 127.0.0.1 --port 4433 --cert-file cert/cert.pem --key-file cert/key.pem`
-   - ClickHouse and Grafana: `docker compose -f deploy/compose.yaml up -d` (leave them running
+   - ClickHouse and Grafana: `docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d` (leave them running
      afterwards unless the user started this run with them down; then `docker compose ... stop`).
    - collector, subscribed to the relay:
-     `CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433`
+     `(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD; exec cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433)`
      (`127.0.0.1`, not `localhost`: `localhost` resolves to `::1` first, where the relay does not
      listen)
    - vite: `npm --workspace web run dev`
@@ -78,7 +78,7 @@ Optional arguments (environment of step 4):
 6. Check ClickHouse for `VIEWER_SID`:
 
    ```bash
-   docker exec demo-cmcd-clickhouse-1 clickhouse-client --password cmcd -q "
+   docker exec demo-cmcd-clickhouse-1 clickhouse-client -q "
      SELECT target, namespace, sta, event, count() FROM cmcd.records
      WHERE sid = '<VIEWER_SID>' GROUP BY target, namespace, sta, event
      ORDER BY target, namespace, sta, event"

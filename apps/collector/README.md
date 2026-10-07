@@ -80,15 +80,21 @@ Run every command below from the repository root: the default certificate paths 
 1. **Start ClickHouse (port 8123) and Grafana (port 3000).** Both bind to localhost only.
 
    ```bash
-   docker compose -f deploy/compose.yaml up -d
+   docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
    ```
 
-   The ClickHouse password defaults to `cmcd`. To choose your own, set `CMCD_CLICKHOUSE_PASSWORD` for this command and for the collector.
+   On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
+
+   A volume from before these users has no users yet. Create them once, with the passwords of the running container:
+
+   ```bash
+   docker exec demo-cmcd-clickhouse-1 /cmcd/create-users.sh
+   ```
 
 2. **Start the collector.** It listens on UDP 4443 for both WebTransport and raw QUIC, and creates the `cmcd` database and its table at startup. `--relay-url` also subscribes it to the relay, for the Relay target; leave it out to store the Collector target only:
 
    ```bash
-   CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433
+   (. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD; exec cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433)
    ```
 
    Use the address the relay listens on (`--host` of the relay): `localhost` resolves to `::1` first, where a relay started with `--host 127.0.0.1` does not listen. Once ready, it logs:
@@ -139,7 +145,7 @@ Any player that implements the CMCD draft sends its reports there. The collector
 
 ### Watch the dashboard
 
-Open <http://localhost:3000>. The **CMCD** dashboard is the home page and refreshes every 5 seconds. Viewers need no login; `admin`/`admin` can edit.
+Open <http://localhost:3000>. The **CMCD** dashboard (folder **CMCD**) is the home page and refreshes every 5 seconds. Viewers need no login. `admin` (password `CMCD_GRAFANA_ADMIN_PASSWORD` in `deploy/.env.development`) can sign in, but cannot save the dashboard: it is provisioned read-only, so change `deploy/grafana/dashboards/cmcd.json` instead.
 
 The **Target**, **Namespace** and **Session** variables filter every panel (a session is labeled with the first 8 characters of its `sid`). **Target** takes one route at a time: a viewer reporting to both targets sends every report twice, and no panel should count both. A session is live if it reported in the last 20 s, whatever the time range, and its latest `sta` is not `q` (quit).
 
@@ -163,13 +169,19 @@ The **Target**, **Namespace** and **Session** variables filter every panel (a se
 
 ### Query the data yourself
 
-Open a SQL shell in the ClickHouse container:
+Open a SQL shell in the ClickHouse container, as the `default` admin (the container passes its password):
 
 ```bash
-docker exec -it demo-cmcd-clickhouse-1 clickhouse-client --password cmcd
+docker exec -it demo-cmcd-clickhouse-1 clickhouse-client
 ```
 
 Example queries are in [Storage](#storage).
+
+`system.session_log` records each login, failed ones included, with its user and interface (`deploy/clickhouse/session-log.xml`). It shows which user each app logs in as:
+
+```sql
+SELECT event_time, type, user, interface FROM system.session_log ORDER BY event_time DESC LIMIT 20
+```
 
 ## Check that it works
 
@@ -179,7 +191,7 @@ With a publisher live and one viewer connected:
 2. **ClickHouse.** The count grows every few seconds:
 
    ```bash
-   docker exec demo-cmcd-clickhouse-1 clickhouse-client --password cmcd \
+   docker exec demo-cmcd-clickhouse-1 clickhouse-client \
      -q "SELECT target, uniqExact(sid) AS sessions, count() AS records FROM cmcd.records GROUP BY target"
    ```
 
@@ -197,14 +209,14 @@ With a publisher live and one viewer connected:
 | `--port`                    | `4443`                  | UDP port, on all interfaces                                         |
 | `--cert-file`, `--key-file` | `cert/*.pem`            | TLS certificate and key                                             |
 | `--namespace-prefix`        | `cmcd`                  | only tracks under this prefix are accepted                          |
-| `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface                                           |
-| `--clickhouse-user`         | `default`               | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
+| `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
+| `--clickhouse-user`         | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
 | `--max-connections`         | `10000`                 | connections served at once; more are refused                        |
 | `--max-publications`        | `16`                    | PUBLISH requests accepted per player connection                     |
 | `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
 
-The ClickHouse client is built without TLS, so `--clickhouse-url` must be `http://`.
+With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers it, with MOQtail's Grafana.
 
 `RUST_LOG` sets the log level (default `info`). At `debug`, every record is logged.
 
@@ -288,20 +300,27 @@ FROM cmcd.records INTO OUTFILE 'cmcd.parquet' FORMAT Parquet;
 
 ### Changing the schema
 
-The collector creates the table only if it does not exist, so a change to `schema.sql` does not reach an existing table. Locally, recreate it by dropping the stored records: `docker compose -f deploy/compose.yaml down -v`, then `up -d`, then restart the collector.
+The collector creates the table only if it does not exist, so a change to `schema.sql` does not reach an existing table. Locally, recreate it by dropping the stored records, then restart the collector:
+
+```bash
+docker compose -f deploy/compose.yaml down -v
+docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
+```
+
+Without `--env-file`, ClickHouse creates its users with the default passwords, and the collector cannot log in.
 
 ## Troubleshooting
 
-| Symptom                                                                                                                                                   | Cause and fix                                                                                                                                                                     |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The collector exits with `applying the schema on http://localhost:8123`                                                                                   | ClickHouse is not running, or the password differs. Start the compose stack, and use the same `CMCD_CLICKHOUSE_PASSWORD` for both.                                                |
-| The collector exits with `starting the QUIC endpoint`                                                                                                     | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port.    |
-| The Watch tab shows the CMCD target as failed, and the collector logs nothing                                                                             | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.          |
-| The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                            |
-| The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-18, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-18. |
-| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                              |
-| The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                        |
-| Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                    |
+| Symptom                                                                                                                                                   | Cause and fix                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The collector exits with `applying the schema on http://localhost:8123`                                                                                   | ClickHouse is not running, the password differs, or `cmcd_writer` does not exist. Start the compose stack, start both with `deploy/.env.development`, and create the users on an older volume ([Start it](#start-it)). |
+| The collector exits with `starting the QUIC endpoint`                                                                                                     | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port.                                         |
+| The Watch tab shows the CMCD target as failed, and the collector logs nothing                                                                             | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.                                               |
+| The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                                                                 |
+| The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-18, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-18.                                      |
+| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                                                                   |
+| The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                                                             |
+| Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                                                         |
 
 ## Limits
 
@@ -340,11 +359,11 @@ Run the tests:
 cargo test -p cmcd-collector
 ```
 
-Two tests are skipped unless you ask for them. The ClickHouse round trip needs the compose stack running:
+Three tests are skipped unless you ask for them. Two need the compose stack running: the ClickHouse round trip, which writes as `cmcd_writer`, reads back as `default` and then deletes its rows; and the privilege limits of `cmcd_writer` and `cmcd_grafana`:
 
 ```bash
-CMCD_CLICKHOUSE_URL=http://localhost:8123 CMCD_CLICKHOUSE_PASSWORD=cmcd \
-  cargo test -p cmcd-collector -- --ignored stores_rows
+(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD CMCD_CLICKHOUSE_ADMIN_PASSWORD CMCD_GRAFANA_PASSWORD
+ CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored stores_rows limits_each_user)
 ```
 
 The relay route load test needs a relay. It opens 150 CMCD tracks through it, each holding its data stream open, and checks every one reaches the collector over its one relay connection (more than QUIC's default of 100 concurrent streams):

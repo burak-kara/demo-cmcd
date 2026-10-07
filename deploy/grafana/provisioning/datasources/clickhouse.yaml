@@ -12,18 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The CMCD records in ClickHouse, read as the read-only `cmcd_grafana` user
+# (deploy/clickhouse/users.sql). The environment sets the server: the local compose stack, or
+# a shared one (docs/DEPLOY.md). Not the default datasource: a shared Grafana has its own.
+#
+#   CMCD_CLICKHOUSE_HOST     host name, e.g. clickhouse.moqtail.dev
+#   CMCD_CLICKHOUSE_PORT     HTTP interface port: 8123, or 8443 with TLS
+#   CMCD_CLICKHOUSE_SECURE   true for TLS (HTTPS), false for plain HTTP
+#   CMCD_GRAFANA_PASSWORD    password of cmcd_grafana
+
 apiVersion: 1
 
 datasources:
-  - name: ClickHouse
+  - name: CMCD ClickHouse
     uid: cmcd-clickhouse
     type: grafana-clickhouse-datasource
-    isDefault: true
     jsonData:
-      host: clickhouse
-      port: 8123
+      host: $CMCD_CLICKHOUSE_HOST
+      port: $CMCD_CLICKHOUSE_PORT
       protocol: http
-      username: default
+      secure: $CMCD_CLICKHOUSE_SECURE
+      username: cmcd_grafana
       defaultDatabase: cmcd
     secureJsonData:
-      password: $CMCD_CLICKHOUSE_PASSWORD
+      password: $CMCD_GRAFANA_PASSWORD

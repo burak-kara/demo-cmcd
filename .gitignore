@@ -423,6 +423,9 @@ target/
 # Local TLS certificates (see README.md)
 cert/*.pem
 
+# Deployment secrets (docs/DEPLOY.md); deploy/.env.development is committed
+**/**/.env.production
+
 # Editors and OS
 .DS_Store
 .vscode/

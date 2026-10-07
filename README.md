@@ -74,7 +74,7 @@ With both targets, a viewer sends every report twice, once per target, with the 
 | `packages/msf`         | the catalog fields the library's model lacks (publish tracks, init data, version) and MSF URLs                      |
 | `packages/media`       | browser MOQT media: CMAF muxers, relay connection, catalog subscription, player, live-edge buffer, publish pipeline |
 | `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics                         |
-| `deploy`               | ClickHouse and Grafana, with the CMCD dashboard                                                                     |
+| `deploy`               | ClickHouse with the CMCD users, and Grafana with the CMCD dashboard ([shared Grafana](docs/DEPLOY.md))              |
 | `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))                 |
 | `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                                 |
 
@@ -112,10 +112,11 @@ cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- \
   --host 127.0.0.1 --port 4433 --cert-file cert/cert.pem --key-file cert/key.pem
 
 # 2. ClickHouse (8123) and Grafana (3000)
-docker compose -f deploy/compose.yaml up -d
+docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
 
-# 3. Collector, on UDP 4443, also storing what viewers report on the relay
-CMCD_CLICKHOUSE_PASSWORD=cmcd cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433
+# 3. Collector, on UDP 4443, also storing what viewers report on the relay; it gets only its
+#    ClickHouse password from deploy/.env.development
+(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD; exec cargo run -p cmcd-collector -- --relay-url moqt://127.0.0.1:4433)
 
 # 4. Web app
 npm --workspace web run dev
@@ -157,7 +158,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 npm run format && cargo fmt --check
 ```
 
-`dev/e2e/hidden-viewer.mjs` runs a publisher and a viewer in hidden Chrome tabs against the local stack; its header lists the setup and options (track switches, reconnects, targets). Two collector tests need running services and are skipped by default: the ClickHouse round trip and a relay route load test ([collector README](apps/collector/README.md#development)).
+`dev/e2e/hidden-viewer.mjs` runs a publisher and a viewer in hidden Chrome tabs against the local stack; its header lists the setup and options (track switches, reconnects, targets). Three collector tests need running services and are skipped by default: the ClickHouse round trip, the users' privilege limits and a relay route load test ([collector README](apps/collector/README.md#development)).
 
 ## The moqtail pin
 

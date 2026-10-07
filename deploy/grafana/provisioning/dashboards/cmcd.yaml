@@ -12,10 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The CMCD dashboard, in its own folder; the provider refuses edits from the UI, so the file is
+# the source. A file provider reads its directory and every subdirectory: this one lies outside
+# /var/lib/grafana/dashboards, which another provider of a shared Grafana may read, and that
+# provider would then load cmcd.json a second time.
+
 apiVersion: 1
 
 providers:
-  - name: CMCD
+  - name: demo-cmcd
     type: file
+    folder: CMCD
+    folderUid: cmcd
+    allowUiUpdates: false
     options:
-      path: /var/lib/grafana/dashboards
+      path: /var/lib/grafana/dashboards-cmcd

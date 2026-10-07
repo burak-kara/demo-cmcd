@@ -40,11 +40,12 @@ pub struct Cli {
   /// Only tracks under this namespace prefix are accepted, e.g. `cmcd`
   #[arg(long, default_value = "cmcd", value_parser = parse_namespace_prefix)]
   pub namespace_prefix: Tuple,
-  /// ClickHouse HTTP interface. The password is read from `CMCD_CLICKHOUSE_PASSWORD`,
-  /// so it never shows in the process list
+  /// ClickHouse HTTP interface, `http://` or `https://`. The password is read from
+  /// `CMCD_CLICKHOUSE_PASSWORD`, so it never shows in the process list
   #[arg(long, default_value = "http://localhost:8123")]
   pub clickhouse_url: String,
-  #[arg(long, default_value = "default")]
+  /// ClickHouse user, created by `deploy/clickhouse/users.sql`
+  #[arg(long, default_value = "cmcd_writer")]
   pub clickhouse_user: String,
   /// Connections served at once; more are refused
   #[arg(long, default_value_t = 10_000)]
@@ -186,6 +187,18 @@ mod tests {
   fn allows_two_data_streams_per_publication_and_the_control_streams() {
     assert_eq!(uni_stream_limit(4096).unwrap().into_inner(), 8196);
     assert_eq!(uni_stream_limit(0).unwrap().into_inner(), 4);
+  }
+
+  #[test]
+  fn logs_in_as_a_user_that_users_sql_creates() {
+    const USERS: &str = include_str!("../../../deploy/clickhouse/users.sql");
+    let cli = Cli::try_parse_from(["cmcd-collector"]).unwrap();
+    let created = format!("CREATE USER IF NOT EXISTS {} ", cli.clickhouse_user);
+    assert!(
+      USERS.contains(&created),
+      "users.sql does not create {}",
+      cli.clickhouse_user
+    );
   }
 
   #[test]

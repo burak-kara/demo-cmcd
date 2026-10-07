@@ -16,10 +16,15 @@
 # host (`cargo run -p cmcd-collector`), because players connect to it with the TLS
 # certificate the browser trusts. Ports are bound to localhost only.
 #
-#   docker compose -f deploy/compose.yaml up -d
+#   docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
 #
-# CMCD_CLICKHOUSE_PASSWORD sets the ClickHouse password (default `cmcd`); pass the same
-# value to the collector.
+# Passwords, set in deploy/.env.development (defaults: `cmcd`, Grafana `admin`):
+#   CMCD_CLICKHOUSE_ADMIN_PASSWORD  ClickHouse `default` user, for clickhouse-client
+#   CMCD_CLICKHOUSE_PASSWORD        `cmcd_writer`, the collector's user; pass it to the collector
+#   CMCD_GRAFANA_PASSWORD           `cmcd_grafana`, Grafana's read-only user
+#   CMCD_GRAFANA_ADMIN_PASSWORD     Grafana `admin` user
+# ClickHouse creates both CMCD users (clickhouse/users.sql) on first start only, with an empty
+# volume. The Grafana provisioning files are the ones a shared Grafana uses (docs/DEPLOY.md).
 
 name: demo-cmcd
 
@@ -28,35 +33,44 @@ services:
     image: clickhouse/clickhouse-server:25.8
     environment:
       CLICKHOUSE_USER: default
-      CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
+      CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_ADMIN_PASSWORD:-cmcd}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
+      CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:-cmcd}
     ports:
       - 127.0.0.1:8123:8123
     volumes:
       - clickhouse:/var/lib/clickhouse
+      - ./clickhouse:/cmcd:ro
+      - ./clickhouse/create-users.sh:/docker-entrypoint-initdb.d/create-users.sh:ro
+      - ./clickhouse/session-log.xml:/etc/clickhouse-server/config.d/session-log.xml:ro
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     healthcheck:
-      test: ['CMD', 'clickhouse-client', '--password', '${CMCD_CLICKHOUSE_PASSWORD:-cmcd}', '-q', 'SELECT 1']
+      test: ['CMD', 'clickhouse-client', '--password', '${CMCD_CLICKHOUSE_ADMIN_PASSWORD:-cmcd}', '-q', 'SELECT 1']
       interval: 5s
       retries: 20
 
   grafana:
-    image: grafana/grafana:12.2.0
+    image: grafana/grafana:13.1.2
     depends_on:
       clickhouse: { condition: service_healthy }
     environment:
-      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
-      # Local use only: viewers need no login; admin/admin can edit.
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.22.1
+      # Local use only: viewers need no login. The dashboard is provisioned read-only, even for `admin`.
       GF_AUTH_ANONYMOUS_ENABLED: 'true'
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/cmcd.json
-      CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
+      GF_SECURITY_ADMIN_PASSWORD: ${CMCD_GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards-cmcd/cmcd.json
+      CMCD_CLICKHOUSE_HOST: clickhouse
+      CMCD_CLICKHOUSE_PORT: 8123
+      CMCD_CLICKHOUSE_SECURE: 'false'
+      CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:-cmcd}
     ports:
       - 127.0.0.1:3000:3000
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards-cmcd:ro
 
 volumes:
   clickhouse:

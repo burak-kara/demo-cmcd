@@ -260,24 +260,59 @@ mod tests {
     );
   }
 
-  /// Round trip through a real ClickHouse, e.g. the one in `deploy/compose.yaml`:
-  /// `CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored`.
+  /// The privilege each `schema.sql` statement needs, granted to `cmcd_writer` in
+  /// `deploy/clickhouse/users.sql`: a schema change that needs another grant fails here, not in
+  /// production at the collector's start.
+  #[test]
+  fn grants_the_writer_what_the_schema_needs() {
+    const USERS: &str = include_str!("../../../deploy/clickhouse/users.sql");
+    let grant = USERS
+      .lines()
+      .find_map(|line| {
+        line
+          .strip_prefix("GRANT ")?
+          .strip_suffix(" ON cmcd.* TO cmcd_writer;")
+      })
+      .expect("users.sql grants cmcd_writer privileges on cmcd.*");
+    let granted: Vec<&str> = grant.split(", ").collect();
+    for statement in schema_statements() {
+      let needed = if statement.starts_with("CREATE DATABASE ") {
+        "CREATE DATABASE"
+      } else if statement.starts_with("CREATE TABLE ") {
+        "CREATE TABLE"
+      } else if statement.starts_with("ALTER TABLE ") && statement.contains(" ADD COLUMN ") {
+        "ALTER ADD COLUMN"
+      } else {
+        panic!("name the privilege this statement needs: {statement}");
+      };
+      assert!(granted.contains(&needed), "cmcd_writer lacks {needed}");
+    }
+    assert!(granted.contains(&"INSERT"), "cmcd_writer lacks INSERT");
+  }
+
+  /// A client of the ClickHouse at `CMCD_CLICKHOUSE_URL`, as `user` with the password in the
+  /// environment variable `password`. The server needs the users of `deploy/clickhouse/users.sql`;
+  /// `apps/collector/README.md` (Development) has the command that runs these tests.
+  fn server(user: &str, password: &str) -> Client {
+    Client::default()
+      .with_url(std::env::var("CMCD_CLICKHOUSE_URL").expect("CMCD_CLICKHOUSE_URL"))
+      .with_user(user)
+      .with_password(std::env::var(password).unwrap_or_default())
+  }
+
+  /// Round trip through a real ClickHouse: writes as `cmcd_writer`, as the collector does, and
+  /// reads back as `default`.
   #[tokio::test]
   #[ignore = "needs a ClickHouse server"]
   async fn stores_rows_in_clickhouse() {
-    let url = std::env::var("CMCD_CLICKHOUSE_URL").expect("CMCD_CLICKHOUSE_URL");
-    let password = std::env::var("CMCD_CLICKHOUSE_PASSWORD").unwrap_or_default();
-    let server = Client::default()
-      .with_url(url)
-      .with_user("default")
-      .with_password(password);
-    apply_schema(&server).await.unwrap();
-    let client = server.with_database(DATABASE);
+    let writer = server("cmcd_writer", "CMCD_CLICKHOUSE_PASSWORD");
+    apply_schema(&writer).await.unwrap();
+    let admin = server("default", "CMCD_CLICKHOUSE_ADMIN_PASSWORD").with_database(DATABASE);
 
     let player = format!("test-{}", std::process::id());
     let (sink, rx) = Sink::new(QUEUE_CAPACITY);
     let (stop, shutdown) = oneshot::channel();
-    let writer = tokio::spawn(run_writer(client.clone(), rx, shutdown));
+    let writing = tokio::spawn(run_writer(writer.with_database(DATABASE), rx, shutdown));
     for group in 0..3 {
       let mut row = row(group);
       row.player = player.clone();
@@ -286,11 +321,11 @@ mod tests {
     // Let the writer take the rows before it is stopped.
     tokio::time::sleep(Duration::from_millis(200)).await;
     stop.send(()).unwrap();
-    writer.await.unwrap();
+    writing.await.unwrap();
 
     // Keys are typed sub-columns of `data`, and the shorthand columns read from them.
     type Stored = (u64, String, i64, Option<i64>, Option<i64>, Option<i64>);
-    let stored: Vec<Stored> = client
+    let stored: Vec<Stored> = admin
       .query(
         "SELECT group_id, target, data.bl['a'], data.ltc, bl, msd FROM records \
          WHERE player = ? ORDER BY group_id",
@@ -299,9 +334,58 @@ mod tests {
       .fetch_all()
       .await
       .unwrap();
+    // The server may be a development stack with real records: leave none of the test's.
+    admin
+      .query("DELETE FROM records WHERE player = ?")
+      .bind(&player)
+      .execute()
+      .await
+      .unwrap();
     let expected: Vec<_> = (0..3)
       .map(|g| (g, "relay".to_string(), 900, Some(812), Some(4100), None))
       .collect();
     assert_eq!(stored, expected);
+  }
+
+  /// Grafana's user reads, and sets `max_execution_time` up to its profile's MAX: the ClickHouse
+  /// plugin sends its query timeout plus 4 s (64 by default). It changes nothing. The writer
+  /// cannot read.
+  #[tokio::test]
+  #[ignore = "needs a ClickHouse server"]
+  async fn limits_each_user_to_its_task() {
+    let writer = server("cmcd_writer", "CMCD_CLICKHOUSE_PASSWORD");
+    apply_schema(&writer).await.unwrap();
+    let writer = writer.with_database(DATABASE);
+    let grafana = server("cmcd_grafana", "CMCD_GRAFANA_PASSWORD").with_database(DATABASE);
+    let refused = |result: clickhouse::error::Result<()>, code: &str| match result {
+      Err(e) => assert!(e.to_string().contains(code), "{e}"),
+      Ok(()) => panic!("expected {code}"),
+    };
+
+    grafana
+      .query("SELECT count() FROM records")
+      .with_setting("max_execution_time", "64")
+      .fetch_one::<u64>()
+      .await
+      .unwrap();
+    refused(
+      grafana
+        .query("SELECT 1")
+        .with_setting("max_execution_time", "121")
+        .execute()
+        .await,
+      "(SETTING_CONSTRAINT_VIOLATION)",
+    );
+    for statement in [
+      "INSERT INTO records (sid) VALUES ('x')",
+      "ALTER TABLE records ADD COLUMN IF NOT EXISTS probe UInt8",
+      "DROP TABLE records",
+    ] {
+      refused(grafana.query(statement).execute().await, "(ACCESS_DENIED)");
+    }
+    refused(
+      writer.query("SELECT count() FROM records").execute().await,
+      "(ACCESS_DENIED)",
+    );
   }
 }
