@@ -1,9 +1,15 @@
-# The collector image (apps/collector/Dockerfile) needs only these.
+# The images (apps/collector/Dockerfile, apps/web/Dockerfile) build from the repository root and
+# need only these.
 **
 !Cargo.toml
 !Cargo.lock
+!package.json
+!package-lock.json
 !apps/collector/
+!apps/web/
+!packages/
 !vendor/moqtail/
+**/node_modules/
+**/dist/
 vendor/moqtail/target/
-vendor/moqtail/**/node_modules/
-vendor/moqtail/**/dist/
+apps/web/.env.development.local

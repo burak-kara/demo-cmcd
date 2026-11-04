@@ -56,6 +56,21 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test
 
+  # The collector image has its own workflow (collector.yml).
+  web-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - run: docker build -f apps/web/Dockerfile --build-arg COMMIT="${GITHUB_SHA::7}" -t cmcd-web .
+      - name: Serve the page
+        run: |
+          docker run -d --rm --name cmcd-web -p 127.0.0.1:8080:80 cmcd-web
+          for _ in $(seq 20); do curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="app"' && exit 0; sleep 1; done
+          exit 1
+
   license:
     runs-on: ubuntu-latest
     timeout-minutes: 10
