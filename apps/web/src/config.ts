@@ -19,8 +19,17 @@ export const DEFAULT_RELAY_URL =
   import.meta.env.VITE_DEFAULT_RELAY_URL ?? 'moqt://relay.moqtail.dev';
 
 /**
- * CMCD collector the Publish tab starts with; set VITE_DEFAULT_CMCD_COLLECTOR_URL to change it.
- * Empty in the form means the relay.
+ * CMCD collector the Publish tab starts with: the host that serves this page, since the
+ * production stack serves the page and the collector under one name (docs/DEPLOY.md). Set
+ * VITE_DEFAULT_CMCD_COLLECTOR_URL to change it, as `vite dev` does. Empty in the form means the
+ * relay.
  */
-export const DEFAULT_CMCD_COLLECTOR_URL =
-  import.meta.env.VITE_DEFAULT_CMCD_COLLECTOR_URL ?? 'moqt://cmcd-collector.moqtail.dev';
+export const DEFAULT_CMCD_COLLECTOR_URL = defaultCollectorUrl(
+  window.location.hostname,
+  import.meta.env.VITE_DEFAULT_CMCD_COLLECTOR_URL,
+);
+
+/** The configured collector URL, else the collector on the page's host, on the default port. */
+export function defaultCollectorUrl(pageHost: string, configured: string | undefined): string {
+  return configured ?? `moqt://${pageHost}`;
+}
