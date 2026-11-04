@@ -7,7 +7,7 @@ to a shared ClickHouse (`clickhouse.moqtail.dev`).
 Copy the files from `main` of `moqtail/demo-cmcd`, and record the commit you copied. The settings
 and secrets are in `deploy/.env.production`, which is not committed: get it from the demo's
 maintainer, and keep it in MOQtail's secret store. The files work unchanged; only the environment
-variables differ from the local compose stack (`deploy/compose.yaml`).
+variables differ from the local compose stack (`deploy/compose.dev.yaml`).
 
 Tested on 2026-10-07 with local copies:
 
@@ -65,7 +65,7 @@ subdirectories of its path, so a provider on `/var/lib/grafana/dashboards` loads
 `/var/lib/grafana/dashboards/cmcd/cmcd.json` too, and Grafana logs "Cannot change resource
 manager identity". If you change the directory, change `path` in `cmcd.yaml` to match.
 
-Do not copy the Grafana settings in `deploy/compose.yaml`: the home dashboard and the anonymous
+Do not copy the Grafana settings in `deploy/compose.dev.yaml`: the home dashboard and the anonymous
 access are for local use only.
 
 ## 3. Set the environment

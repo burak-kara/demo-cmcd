@@ -80,7 +80,7 @@ Run every command below from the repository root: the default certificate paths 
 1. **Start ClickHouse (port 8123) and Grafana (port 3000).** Both bind to localhost only.
 
    ```bash
-   docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
+   docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
    ```
 
    On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
@@ -200,7 +200,7 @@ With a publisher live and one viewer connected:
 ## Stop it
 
 - The collector: `Ctrl-C`. Before exiting, it writes the records still queued, waiting at most 5 s.
-- ClickHouse and Grafana: `docker compose -f deploy/compose.yaml stop`, which keeps the data. Use `down -v` to delete the stored records too.
+- ClickHouse and Grafana: `docker compose -f deploy/compose.dev.yaml stop`, which keeps the data. Use `down -v` to delete the stored records too.
 
 ## Options
 
@@ -303,8 +303,8 @@ FROM cmcd.records INTO OUTFILE 'cmcd.parquet' FORMAT Parquet;
 The collector creates the table only if it does not exist, so a change to `schema.sql` does not reach an existing table. Locally, recreate it by dropping the stored records, then restart the collector:
 
 ```bash
-docker compose -f deploy/compose.yaml down -v
-docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.dev.yaml down -v
+docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
 ```
 
 Without `--env-file`, ClickHouse creates its users with the default passwords, and the collector cannot log in.

@@ -112,7 +112,7 @@ cargo run --manifest-path vendor/moqtail/Cargo.toml -p relay -- \
   --host 127.0.0.1 --port 4433 --cert-file cert/cert.pem --key-file cert/key.pem
 
 # 2. ClickHouse (8123) and Grafana (3000)
-docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
+docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
 
 # 3. Collector, on UDP 4443, also storing what viewers report on the relay; it gets only its
 #    ClickHouse password from deploy/.env.development

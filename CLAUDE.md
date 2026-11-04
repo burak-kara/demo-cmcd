@@ -67,7 +67,7 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
   (compose stack up), and the relay route load test (a relay running); `apps/collector/README.md`,
   Development.
 - One test file: `npm --workspace @demo-cmcd/cmcd exec -- vitest run test/player-metrics.test.ts`.
-- Local stack: `docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d`;
+- Local stack: `docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d`;
   the collector and the ClickHouse round trip run with the same file:
   `(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD; exec cargo run -p cmcd-collector -- …)`,
   exporting only what each process reads; `exec`, so `$!` is the collector's PID. Without the file,

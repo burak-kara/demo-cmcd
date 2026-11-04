@@ -16,7 +16,7 @@
 # host (`cargo run -p cmcd-collector`), because players connect to it with the TLS
 # certificate the browser trusts. Ports are bound to localhost only.
 #
-#   docker compose --env-file deploy/.env.development -f deploy/compose.yaml up -d
+#   docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
 #
 # Passwords, set in deploy/.env.development (defaults: `cmcd`, Grafana `admin`):
 #   CMCD_CLICKHOUSE_ADMIN_PASSWORD  ClickHouse `default` user, for clickhouse-client
