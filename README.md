@@ -74,7 +74,7 @@ With both targets, a viewer sends every report twice, once per target, with the 
 | `packages/msf`         | the catalog fields the library's model lacks (publish tracks, init data, version) and MSF URLs                      |
 | `packages/media`       | browser MOQT media: CMAF muxers, relay connection, catalog subscription, player, live-edge buffer, publish pipeline |
 | `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics                         |
-| `deploy`               | ClickHouse with the CMCD users, and Grafana with the CMCD dashboard ([shared Grafana](docs/DEPLOY.md))              |
+| `deploy`               | the local stack (ClickHouse, Grafana) and the production stack, everything in Docker ([deploy](docs/DEPLOY.md))     |
 | `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance.md](docs/conformance.md))                 |
 | `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                                 |
 
@@ -133,7 +133,7 @@ Or let `node dev/manual/open-tabs.mjs [tabs]` open these in a throwaway Chrome C
 
 The script runs `/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary` (macOS). On another system or install location, point `CHROME` at a Chrome 155+ binary, e.g. `CHROME=google-chrome-canary` on Linux; older Chrome opens the tabs without split views.
 
-The dev server pre-fills the relay (`moqt://127.0.0.1:4433`) and the **CMCD collector** (`moqt://localhost:4443`) from `apps/web/.env.development`; override them in the untracked `apps/web/.env.development.local`. Production builds default to `moqt://relay.moqtail.dev` and `moqt://cmcd-collector.moqtail.dev`.
+The dev server pre-fills the relay (`moqt://127.0.0.1:4433`) and the **CMCD collector** (`moqt://localhost:4443`) from `apps/web/.env.development`; override them in the untracked `apps/web/.env.development.local`. Production builds start with `moqt://relay.moqtail.dev` and the collector on the host that serves the page (`moqt://<host>`), as the production stack serves both under one name ([deploy](docs/DEPLOY.md)).
 
 ### Sources
 

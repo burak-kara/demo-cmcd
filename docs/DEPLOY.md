@@ -1,127 +1,126 @@
-# Deploy the CMCD dashboard to a shared Grafana
+# Deploy the CMCD demo
 
-This guide is for the maintainers of MOQtail's Grafana (`grafana.moqtail.dev`), which is deployed
-from provisioning files. It adds the CMCD dashboard and its datasource, and connects the collector
-to a shared ClickHouse (`clickhouse.moqtail.dev`).
+`deploy/compose.prod.yaml` runs the whole demo on one Linux host, under one host name
+(`CMCD_HOST`). Every setting and secret is in `deploy/.env.production`. The relay is MOQtail's,
+`relay.moqtail.dev`, which runs draft-ietf-moq-transport-22, the draft of the pin.
 
-Copy the files from `main` of `moqtail/demo-cmcd`, and record the commit you copied. The settings
-and secrets are in `deploy/.env.production`, which is not committed: get it from the demo's
-maintainer, and keep it in MOQtail's secret store. The files work unchanged; only the environment
-variables differ from the local compose stack (`deploy/compose.dev.yaml`).
+| Service      | What                                                   | Reached at                     |
+| ------------ | ------------------------------------------------------ | ------------------------------ |
+| `caddy`      | TLS (Let's Encrypt) and the reverse proxy              | TCP 80, 443                    |
+| `web`        | the page: publisher and player (`apps/web/Dockerfile`) | `https://<CMCD_HOST>/`         |
+| `collector`  | the CMCD collector (`apps/collector/Dockerfile`)       | `moqt://<CMCD_HOST>` (UDP 443) |
+| `clickhouse` | the CMCD records                                       | the private network only       |
+| `grafana`    | the CMCD dashboard; viewers need no login              | `https://<CMCD_HOST>/grafana/` |
 
-Tested on 2026-10-07 with local copies:
+The page needs no settings. Its **CMCD collector** field starts at `moqt://<the page's host>`,
+and its relay field at `moqt://relay.moqtail.dev`; both stay editable.
 
-- Grafana 13.1.2, with another default datasource and a dashboard provider on
-  `/var/lib/grafana/dashboards`.
-- ClickHouse 25.8. The collector's HTTPS connection was checked up to certificate verification:
-  it refuses a local mkcert certificate, since it trusts public CAs only.
+`deploy/compose.dev.yaml` is the local stack only: its ports bind to localhost.
 
 ## Requirements
 
-- Grafana 13.1.2 (the version of `grafana.moqtail.dev`).
-- The plugin `grafana-clickhouse-datasource` 4.22.1. Add it to the plugins Grafana installs at
-  startup: `GF_PLUGINS_PREINSTALL_SYNC=grafana-clickhouse-datasource@4.22.1` (comma-separated with
-  the other plugins).
-- ClickHouse 25.8 with its HTTPS interface on port 8443 and a certificate from a public CA.
-- For step 1 only: ClickHouse's native TLS port, 9440, reachable from where you run
-  `clickhouse-client` (or run step 1 on the ClickHouse host).
-- These UIDs must be free in the Grafana organization: the folder and dashboard `cmcd`, the
-  datasource `cmcd-clickhouse`.
+- A Linux host with Docker Compose and about 4 GB of memory for ClickHouse, for example an Oracle
+  Cloud Always Free Ampere VM (arm64; the images build for the host's architecture).
+- A DNS A (and AAAA) record from the host name to the host.
+- Inbound ports open, in the cloud firewall and in the host's own firewall:
 
-## 1. Create the ClickHouse users
+  | Port    | For                                                               |
+  | ------- | ----------------------------------------------------------------- |
+  | TCP 80  | Let's Encrypt HTTP-01 challenges                                  |
+  | TCP 443 | the page and Grafana                                              |
+  | UDP 443 | the collector: players over WebTransport, mapped to its port 4443 |
 
-`deploy/clickhouse/users.sql` creates two users. Each has access to the `cmcd` database only:
+  On Oracle Cloud, add the ports to the subnet's security list. Oracle's Ubuntu images also have
+  `iptables` rules that reject other inbound traffic: add an `ACCEPT` rule for each port, and
+  save the rules (`netfilter-persistent save`).
 
-| User           | Used by   | Can                                                                                                    |
-| -------------- | --------- | ------------------------------------------------------------------------------------------------------ |
-| `cmcd_writer`  | collector | create the `cmcd` database and its table, add columns (`schema.sql`), insert                           |
-| `cmcd_grafana` | Grafana   | select; `readonly = 1`, queries stop after at most 120 s and use at most 2 GB (profile `cmcd_grafana`) |
+Docker Desktop on macOS is not a test host for this stack: there, replies to UDP sent to a
+published port do not reach the sender, so no QUIC handshake completes.
 
-Run it once, as a user that can create users and grant privileges. `--ask-password` asks for that
-user's password, so it stays out of the shell history and the process list; the two new passwords
-come from `deploy/.env.production`:
+## Start it
 
-```bash
-(. deploy/.env.production
- clickhouse-client --host "$CMCD_CLICKHOUSE_HOST" --port 9440 --secure --user '<admin user>' --ask-password \
-   --param_writer_password="$CMCD_CLICKHOUSE_PASSWORD" --param_grafana_password="$CMCD_GRAFANA_PASSWORD" \
-   --queries-file deploy/clickhouse/users.sql)
-```
-
-The `CREATE` statements are `IF NOT EXISTS`, and a `GRANT` only adds privileges. So a second run
-adds new grants, but does not change the password or the profile limits of a user that exists: use
-`ALTER USER` or `ALTER SETTINGS PROFILE` for those.
-
-## 2. Copy the Grafana files
-
-| File in this repository                                   | Path in the Grafana container                            |
-| --------------------------------------------------------- | -------------------------------------------------------- |
-| `deploy/grafana/provisioning/datasources/clickhouse.yaml` | `/etc/grafana/provisioning/datasources/` (any file name) |
-| `deploy/grafana/provisioning/dashboards/cmcd.yaml`        | `/etc/grafana/provisioning/dashboards/` (any file name)  |
-| `deploy/grafana/dashboards/cmcd.json`                     | `/var/lib/grafana/dashboards-cmcd/cmcd.json`             |
-
-Keep `cmcd.json` out of every other provider's path. A file provider also reads the
-subdirectories of its path, so a provider on `/var/lib/grafana/dashboards` loads a
-`/var/lib/grafana/dashboards/cmcd/cmcd.json` too, and Grafana logs "Cannot change resource
-manager identity". If you change the directory, change `path` in `cmcd.yaml` to match.
-
-Do not copy the Grafana settings in `deploy/compose.dev.yaml`: the home dashboard and the anonymous
-access are for local use only.
-
-## 3. Set the environment
-
-Set these variables from `deploy/.env.production` in the Grafana container. The datasource file
-reads them at startup. Do not give Grafana `CMCD_CLICKHOUSE_PASSWORD`: that is the collector's.
-
-| Variable                 | Value                                   |
-| ------------------------ | --------------------------------------- |
-| `CMCD_CLICKHOUSE_HOST`   | `clickhouse.moqtail.dev`                |
-| `CMCD_CLICKHOUSE_PORT`   | `8443`                                  |
-| `CMCD_CLICKHOUSE_SECURE` | `true`                                  |
-| `CMCD_GRAFANA_PASSWORD`  | the password of `cmcd_grafana` (secret) |
-
-Grafana then shows the folder **CMCD** with the dashboard **CMCD** (`/d/cmcd`), and the datasource
-**CMCD ClickHouse**. The datasource is not the default, so MOQtail's default datasource stays.
-
-## 4. Connect the collector
-
-The collector reads its password from `CMCD_CLICKHOUSE_PASSWORD`, not from the command line, so
-the password does not show in the process list. Export that variable alone:
+Run every command from the repository root.
 
 ```bash
-(. deploy/.env.production; export CMCD_CLICKHOUSE_PASSWORD
- exec cmcd-collector --clickhouse-url "https://$CMCD_CLICKHOUSE_HOST:$CMCD_CLICKHOUSE_PORT" \
-   --relay-url moqt://relay.moqtail.dev)
+git clone --recurse-submodules https://github.com/burak-kara/demo-cmcd.git && cd demo-cmcd
+deploy/init-env.sh cmcd.example.org you@example.org
+COMMIT=$(git rev-parse --short HEAD) docker compose --env-file deploy/.env.production \
+  -f deploy/compose.prod.yaml up -d --build
 ```
 
-The collector connects as `cmcd_writer` (the default of `--clickhouse-user`), and at startup creates
-the database and the table if they do not exist. Certificates:
+`init-env.sh` writes `deploy/.env.production` (mode 0600, ignored by git) from
+`deploy/.env.production.example`: the host name, the email for Let's Encrypt, and a random
+password for each user. It never overwrites the file. Keep a copy of the passwords in a secret
+store. To use another relay for the Relay target, set `CMCD_RELAY_URL` in the file.
 
-- ClickHouse: checked against Mozilla's root certificates, built into the collector. A certificate
-  from a public CA works without the host's CA store.
-- The relay (`--relay-url`): checked against the host's CA store, so a container image needs its CA
-  certificates (`ca-certificates`).
+At first start:
 
-The other options are in [the collector README](../apps/collector/README.md#options).
+1. Caddy gets the certificate of the host name. This needs the DNS record and port 80.
+2. ClickHouse creates `cmcd_writer` and `cmcd_grafana` (`deploy/clickhouse/users.sql`) with the
+   passwords of the file, on an empty volume only.
+3. The collector starts when Caddy has the certificate and ClickHouse is healthy. It creates the
+   `cmcd` database and table, and subscribes to the relay. It logs:
+
+   ```text
+   cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev
+   ```
+
+See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
+
+## Certificates
+
+- Caddy renews the certificate about 30 days before it expires.
+- The collector reads the same certificate from Caddy's storage. It checks the file every hour,
+  and serves new connections with a renewed certificate; open connections keep theirs. It logs
+  `certificate … reloaded`. A restart is not necessary.
+- The collector checks the relay's certificate against the image's CA store (`ca-certificates`).
+
+## Access
+
+- Grafana: anyone can view the dashboard. `admin` (password `CMCD_GRAFANA_ADMIN_PASSWORD`) can
+  sign in, but cannot change the dashboard: it is provisioned read-only, so change
+  `deploy/grafana/dashboards/cmcd.json` instead.
+- ClickHouse has no published port. Its admin user `default` logs in from inside the container
+  only (`deploy/clickhouse/default-user-local.xml`):
+
+  ```bash
+  docker compose -f deploy/compose.prod.yaml exec clickhouse sh -c 'clickhouse-client --password "$CLICKHOUSE_PASSWORD"'
+  ```
+
+- The collector accepts CMCD from any client: it checks no token yet.
 
 ## Check
 
-1. Datasource: `GET /api/datasources/uid/cmcd-clickhouse/health` returns
-   `"status":"OK"` (as a Grafana admin).
-2. Collector: it logs `storing in https://clickhouse.moqtail.dev:8443` and does not exit.
-3. Records: with a viewer connected, the count grows:
+1. Page: `https://<CMCD_HOST>/` opens. On the Publish tab, the **CMCD collector** field shows
+   `moqt://<CMCD_HOST>`.
+2. Collector: it logs the line in [Start it](#start-it), and does not exit.
+3. Records: publish with **Viewers report to** set to both targets, and watch on another tab. The
+   count grows for both `collector` and `relay`:
 
-   ```sql
-   SELECT target, uniqExact(sid) AS sessions, count() AS records FROM cmcd.records GROUP BY target
+   ```bash
+   docker compose -f deploy/compose.prod.yaml exec clickhouse sh -c \
+     'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "SELECT target, uniqExact(sid) AS sessions, count() AS records FROM cmcd.records GROUP BY target"'
    ```
 
-4. Dashboard: **Live sessions** shows the connected viewers.
+4. Dashboard: `https://<CMCD_HOST>/grafana/` shows **Live sessions** with the viewer, without a
+   login.
 
 ## Update
 
-Copy the files from `main` again and record the commit. Grafana reads changed dashboard files
-without a restart; a changed datasource file needs a restart. The dashboard provider does not
-allow changes from the Grafana UI (`allowUiUpdates: false`): change `cmcd.json` in this repository.
+- Code: `git pull --recurse-submodules`, then run the `up -d --build` command again. The records,
+  the certificate and Grafana's state stay in their volumes.
+- Dashboard: Grafana reads a changed `cmcd.json` without a restart. A changed datasource file
+  needs `docker compose … restart grafana`.
+- ClickHouse users: the `CREATE` statements in `users.sql` are `IF NOT EXISTS`, and a `GRANT`
+  only adds privileges. To add new grants to an existing volume, run
+  `docker compose -f deploy/compose.prod.yaml exec clickhouse /cmcd/create-users.sh`. It does not
+  change a password or a profile limit: use `ALTER USER` or `ALTER SETTINGS PROFILE` for those.
 
-If `deploy/clickhouse/users.sql` changed, run step 1 again: it adds the new grants. Apply a changed
-password or profile limit with `ALTER USER` or `ALTER SETTINGS PROFILE`.
+## Use another Grafana
+
+The provisioning files of `deploy/grafana/` also work in a Grafana that has other dashboards and
+its own default datasource: the datasource `cmcd-clickhouse` is not the default, and the dashboard
+provider reads `/var/lib/grafana/dashboards-cmcd`, outside other providers' paths. That Grafana
+needs the plugin `grafana-clickhouse-datasource` 4.22.1, the variables `CMCD_CLICKHOUSE_HOST`,
+`CMCD_CLICKHOUSE_PORT`, `CMCD_CLICKHOUSE_SECURE` and `CMCD_GRAFANA_PASSWORD` of
+`compose.prod.yaml`, and a network path to ClickHouse, which this stack does not publish.

@@ -228,7 +228,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
 
-With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack and MOQtail's Grafana.
+With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack.
 
 The collector reads `--cert-file` every hour. When its contents change, as after a renewal, it loads the certificate and the key again and logs `certificate … reloaded`: new connections get the new certificate, open ones keep theirs. If the new files do not load (for example, the key does not match the certificate yet), it logs a warning, keeps the old certificate, and tries again an hour later.
 
