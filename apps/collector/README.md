@@ -202,6 +202,18 @@ With a publisher live and one viewer connected:
 - The collector: `Ctrl-C`. Before exiting, it writes the records still queued, waiting at most 5 s.
 - ClickHouse and Grafana: `docker compose -f deploy/compose.dev.yaml stop`, which keeps the data. Use `down -v` to delete the stored records too.
 
+## Container image
+
+`apps/collector/Dockerfile` builds the image from the repository root, with the submodule checked out: `docker build -f apps/collector/Dockerfile --build-arg COMMIT="$(git rev-parse --short HEAD)" .`. Its entry point is `cmcd-collector`, so the [options](#options) follow the image name. It runs as a non-root user and includes the CA certificates that `--relay-url` needs.
+
+The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes it as `ghcr.io/moqtail/demo-cmcd/collector` (`linux/amd64`), from `moqtail/demo-cmcd` only:
+
+| Event                                 | Tags                                                     |
+| ------------------------------------- | -------------------------------------------------------- |
+| a push to a branch                    | the branch name, `sha-<commit>`                          |
+| a `collector@<version>` tag           | `<version>`, `latest`                                    |
+| a pull request, or another repository | none: it builds and checks the image, and pushes nothing |
+
 ## Options
 
 | Option                      | Default                 | Meaning                                                             |

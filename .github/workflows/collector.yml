@@ -1,0 +1,125 @@
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Builds the collector image (apps/collector/Dockerfile), as moqtail/moqtail's relay.yml builds
+# the relay's. It pushes ghcr.io/moqtail/demo-cmcd/collector only from moqtail/demo-cmcd, and never
+# for a pull request: elsewhere it builds and checks the image, and pushes nothing.
+#
+# Tags: the branch name and sha-<commit> for a branch push; <version> and latest for a
+# collector@<version> tag.
+name: Collector Image
+
+on:
+  push:
+    branches-ignore:
+      - 'dependabot/**'
+    # Path filters do not apply to tags: every collector@* tag builds.
+    tags:
+      - 'collector@*'
+    paths:
+      - 'apps/collector/**'
+      - 'vendor/moqtail'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.dockerignore'
+      - '.github/workflows/collector.yml'
+  pull_request:
+    paths:
+      - 'apps/collector/**'
+      - 'vendor/moqtail'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.dockerignore'
+      - '.github/workflows/collector.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collector-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: ghcr.io/moqtail/demo-cmcd/collector
+  PUSH: ${{ github.repository == 'moqtail/demo-cmcd' && github.event_name != 'pull_request' }}
+
+jobs:
+  image:
+    name: Build and Publish Collector Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      # The image build has no .git: build.rs takes the commit from this argument.
+      - name: Short commit
+        id: commit
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+
+      - name: Log in to GitHub Container Registry
+        if: env.PUSH == 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,enable=${{ startsWith(github.ref, 'refs/heads/') }}
+            type=match,pattern=^collector@(.*)$,group=1,enable=${{ startsWith(github.ref, 'refs/tags/collector@') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/collector@') }}
+          labels: |
+            org.opencontainers.image.title=collector
+            org.opencontainers.image.description=MOQtail CMCD collector: stores the CMCD v2 reports players send over MOQT (draft-22)
+            org.opencontainers.image.url=https://github.com/moqtail/demo-cmcd
+            org.opencontainers.image.source=https://github.com/moqtail/demo-cmcd
+
+      # Without a push, the image is loaded into Docker instead, for the check below.
+      - name: Build (and push) the collector image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: apps/collector/Dockerfile
+          platforms: linux/amd64
+          build-args: COMMIT=${{ steps.commit.outputs.short }}
+          push: ${{ env.PUSH == 'true' }}
+          load: ${{ env.PUSH != 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The tags hold the branch name: pass them through the environment, not the script.
+      - name: Check the image
+        if: env.PUSH != 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: docker run --rm "$(printf '%s\n' "$TAGS" | head -n 1)" --version

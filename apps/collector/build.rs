@@ -1,4 +1,4 @@
-// Copyright 2025 The MOQtail Authors
+// Copyright 2026 The MOQtail Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,7 +20,13 @@ fn main() {
     println!("cargo:rerun-if-changed={reflog}");
   }
   println!("cargo:rerun-if-changed=build.rs");
-  let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+  // Set where the source has no .git, as in the image build (apps/collector/Dockerfile).
+  println!("cargo:rerun-if-env-changed=CMCD_COLLECTOR_COMMIT");
+  let commit = std::env::var("CMCD_COLLECTOR_COMMIT")
+    .ok()
+    .filter(|commit| !commit.is_empty())
+    .or_else(|| git(&["rev-parse", "--short", "HEAD"]))
+    .unwrap_or_else(|| "unknown".to_string());
   let version = env!("CARGO_PKG_VERSION");
   println!("cargo:rustc-env=CMCD_COLLECTOR_VERSION=cmcd-collector/{version}+{commit}");
 }

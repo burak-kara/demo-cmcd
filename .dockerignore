@@ -1,0 +1,9 @@
+# The collector image (apps/collector/Dockerfile) needs only these.
+**
+!Cargo.toml
+!Cargo.lock
+!apps/collector/
+!vendor/moqtail/
+vendor/moqtail/target/
+vendor/moqtail/**/node_modules/
+vendor/moqtail/**/dist/
