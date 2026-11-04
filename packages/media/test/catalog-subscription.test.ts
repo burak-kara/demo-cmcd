@@ -16,16 +16,17 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  FetchType,
+  FillParameters,
   FullTrackName,
   Location,
+  LocationFilter,
+  LocationFilterType,
   MoqtObject,
   ObjectForwardingPreference,
   ReasonPhrase,
   RequestError,
   RequestErrorCode,
   Tuple,
-  type FetchOptions,
   type SubscribeOptions,
 } from 'moqtail'
 import { CatalogSubscription, Player, type Catalog, type CatalogClient, type PlayerClient } from '../src'
@@ -50,40 +51,32 @@ const catalogObject = (group: bigint, { version = 'draft-01', track = 'v', objec
   )
 
 /**
- * A relay session the test answers. The SUBSCRIBE is answered at once with request ID 1; the
- * Joining FETCH is refused, or answered with a stream the test feeds.
+ * A relay session the test answers. The SUBSCRIBE is answered at once with request ID 1; its
+ * stream carries the fill and the live objects, as the library delivers them.
  */
 class FakeClient implements CatalogClient {
   readonly log: string[] = []
-  fetches: FetchOptions[] = []
-  refuseFetch = false
+  readonly subscribes: SubscribeOptions[] = []
   #subscription: ReadableStreamDefaultController<MoqtObject> | undefined
-  #fetch: ReadableStreamDefaultController<MoqtObject> | undefined
 
   async subscribe(options: SubscribeOptions): ReturnType<CatalogClient['subscribe']> {
     this.log.push(`subscribe ${new TextDecoder().decode(options.fullTrackName.name)}`)
+    this.subscribes.push(options)
     const stream = new ReadableStream<MoqtObject>({ start: (c) => void (this.#subscription = c) })
-    return { requestId: 1n, stream }
+    return { requestId: 1n, trackAlias: 2n, stream }
   }
 
   async unsubscribe(requestId: bigint) {
     this.log.push(`unsubscribe ${requestId}`)
   }
 
-  async fetch(options: FetchOptions) {
-    this.fetches.push(options)
-    if (this.refuseFetch) return new RequestError(RequestErrorCode.InvalidRange, 0n, new ReasonPhrase('no objects'))
-    const stream = new ReadableStream<MoqtObject>({ start: (c) => void (this.#fetch = c) })
-    return { requestId: 3n, stream }
+  /** An object of the current group, delivered on the fill fetch stream. */
+  filled(object: MoqtObject) {
+    this.#subscription!.enqueue(object)
   }
 
   live(object: MoqtObject) {
     this.#subscription!.enqueue(object)
-  }
-
-  joined(object: MoqtObject) {
-    this.#fetch!.enqueue(object)
-    this.#fetch!.close()
   }
 
   endSubscription() {
@@ -96,22 +89,23 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 const names = (catalog: Catalog) => catalog.model.getTracks().map((t) => t.name)
 
 describe('CatalogSubscription', () => {
-  it('subscribes, then joins at the latest group with a Joining FETCH from offset 0 (MSF-01 §5)', async () => {
+  it('subscribes from the Next Object with a fill of the current group (MOQT-22 §3.5)', async () => {
     const client = new FakeClient()
     const subscription = await open(client)
     expect(client.log).toEqual(['subscribe catalog'])
-    expect(client.fetches.map((f) => f.typeAndProps)).toEqual([
-      { type: FetchType.Relative, props: { joiningRequestId: 1n, joiningStart: 0n } },
+    const [options] = client.subscribes
+    expect(options?.locationFilter).toEqual(new LocationFilter(LocationFilterType.NextObject))
+    expect(options?.parameters).toEqual([
+      new FillParameters([new LocationFilter(LocationFilterType.RelativeStart, 1n)]),
     ])
-    client.joined(catalogObject(7n))
+    client.filled(catalogObject(7n))
     const first = await subscription.first
     expect([first.group, names(first)]).toEqual([7n, ['v']])
     expect(first.initData.get('v')).toEqual(new Uint8Array([0, 1, 2]))
   })
 
-  it('takes the first catalog from the subscription when the relay has none to fetch', async () => {
+  it('takes the first catalog from the next group when the relay has none to fill', async () => {
     const client = new FakeClient()
-    client.refuseFetch = true
     const subscription = await open(client)
     client.live(catalogObject(8n))
     expect((await subscription.first).group).toBe(8n)
@@ -124,8 +118,8 @@ describe('CatalogSubscription', () => {
     subscription.onUpdate((catalog) => updates.push(names(catalog)))
     client.live(catalogObject(8n))
     await subscription.first
-    // The joining FETCH answers after the subscription delivered a newer group: ignored.
-    client.joined(catalogObject(7n, { track: 'old' }))
+    // The fill stream comes after the subscription delivered a newer group: ignored.
+    client.filled(catalogObject(7n, { track: 'old' }))
     client.live(catalogObject(8n, { track: 'delta', object: 1n }))
     client.live(catalogObject(9n, { track: 'w' }))
     await flush()
@@ -161,13 +155,12 @@ describe('CatalogSubscription', () => {
   it('refuses a catalog version it does not understand (MSF-01 §5.1.1)', async () => {
     const client = new FakeClient()
     const subscription = await open(client)
-    client.joined(catalogObject(7n, { version: '1' }))
+    client.filled(catalogObject(7n, { version: '1' }))
     await expect(subscription.first).rejects.toThrow('unsupported catalog version "1"')
   })
 
   it('fails when the subscription ends before any catalog', async () => {
     const client = new FakeClient()
-    client.refuseFetch = true
     const subscription = await open(client)
     client.endSubscription()
     await expect(subscription.first).rejects.toThrow('ended before a catalog')
@@ -192,7 +185,6 @@ describe('CatalogSubscription', () => {
 describe('Player', () => {
   it('plays from the catalog it is given, and dispose never disconnects', async () => {
     const client = new FakeClient()
-    client.refuseFetch = true
     const subscription = await open(client)
     client.live(catalogObject(8n))
     const player = new Player({

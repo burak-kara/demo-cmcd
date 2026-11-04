@@ -15,7 +15,7 @@
 //! The relay route. Players that publish their CMCD track on a relay never connect here;
 //! the collector connects to the relay instead, and SUBSCRIBE_TRACKS asks it to push a
 //! PUBLISH for every track under the namespace prefix, present and future
-//! (draft-ietf-moq-transport-18). A pushed PUBLISH is served like a player's.
+//! (draft-ietf-moq-transport-22). A pushed PUBLISH is served like a player's.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -147,7 +147,7 @@ async fn subscribe(
 
 /// The code to close a failed attempt's connection with: the protocol error at the root of
 /// `error`, or NO_ERROR when the attempt just failed. The library reports a stream reset, a
-/// relay cancelling the request (§3.3.2), as INTERNAL_ERROR: that is no error of either side.
+/// relay cancelling the request (§6.4.2.3), as INTERNAL_ERROR: that is no error of either side.
 fn close_code(error: &anyhow::Error) -> TerminationCode {
   error
     .downcast_ref::<TerminationCode>()
@@ -177,7 +177,7 @@ async fn setup_and_subscribe(
       e.error_code,
       e.reason_phrase
     ),
-    // draft-ietf-moq-transport-18 §10.19.
+    // draft-ietf-moq-transport-22 §9.18.
     Ok(other) => Err(
       anyhow::Error::new(TerminationCode::ProtocolViolation).context(format!(
         "SUBSCRIBE_TRACKS answered with {:?}",
@@ -192,8 +192,8 @@ async fn setup_and_subscribe(
 async fn watch_subscription(mut request: ControlStreamHandler) -> String {
   loop {
     match request.next_message().await {
-      Ok(ControlMessage::PublishBlocked(blocked)) => warn!(
-        namespace = %blocked.track_namespace_suffix.to_utf8_path(),
+      Ok(ControlMessage::PublishSkipped(skipped)) => warn!(
+        namespace = %skipped.track_namespace_suffix.to_utf8_path(),
         "the relay holds back a CMCD track: it may push no more at once"
       ),
       Ok(other) => debug!(message = ?other.get_type(), "subscription message ignored"),

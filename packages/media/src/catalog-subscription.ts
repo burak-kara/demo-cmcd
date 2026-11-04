@@ -16,10 +16,11 @@
 
 import {
   CMSFCatalog,
-  FetchType,
-  FilterType,
+  FillParameters,
   FullTrackName,
   GroupOrder,
+  LocationFilter,
+  LocationFilterType,
   logger,
   RequestError,
   type MOQtailClient,
@@ -41,14 +42,16 @@ export interface Catalog {
 }
 
 /** The part of the relay session a catalog subscription uses. */
-export type CatalogClient = Pick<MOQtailClient, 'subscribe' | 'unsubscribe' | 'fetch'>
+export type CatalogClient = Pick<MOQtailClient, 'subscribe' | 'unsubscribe'>
 
 /**
  * The catalog of one namespace for as long as a relay session lasts (draft-ietf-moq-msf-01 §5):
- * a SUBSCRIBE for the groups to come, and a Joining FETCH (offset 0) for the latest complete
- * catalog, which may not exist yet. Object 0 of each newer group is an independent catalog;
- * later objects of a group are delta updates, which this demo's publisher never sends and which
- * are ignored, as is anything older than the latest catalog.
+ * one SUBSCRIBE from the Next Object, with a fill of the current group from its start
+ * (draft-ietf-moq-transport-22 §3.5), so the latest complete catalog comes at once if there is
+ * one. MSF-01 §5 asks for a Joining FETCH (offset 0), which draft-20 removed; the fill is its
+ * replacement, and gives each object exactly once (§3.4). Object 0 of each newer group is an
+ * independent catalog; later objects of a group are delta updates, which this demo's publisher
+ * never sends and which are ignored, as is anything older than the latest catalog.
  */
 export class CatalogSubscription {
   readonly #client: CatalogClient
@@ -80,7 +83,10 @@ export class CatalogSubscription {
     const subscribed = await client.subscribe({
       fullTrackName,
       groupOrder: GroupOrder.Original,
-      filterType: FilterType.NextGroupStart,
+      locationFilter: new LocationFilter(LocationFilterType.NextObject),
+      // StartGroup 1: the current group from object 0 (§3.5). The relay opens no fill stream
+      // when it holds no catalog yet; the next group then comes on the subscription.
+      parameters: [new FillParameters([new LocationFilter(LocationFilterType.RelativeStart, 1n)])],
       forward: true,
       priority: 0,
     })
@@ -88,10 +94,8 @@ export class CatalogSubscription {
       throw new Error(`Catalog subscription refused: ${subscribed.reasonPhrase.phrase}`)
     }
     const subscription = new CatalogSubscription(client, subscribed.requestId)
-    void subscription.#read(subscribed.stream, 'subscription')
-    // Not awaited: whichever brings a catalog first, the FETCH or the next group, resolves
-    // `first`, so a FETCH the relay never answers holds nothing up.
-    void subscription.#join()
+    // The fill and the live objects arrive on the same stream.
+    void subscription.#read(subscribed.stream)
     return subscription
   }
 
@@ -132,55 +136,27 @@ export class CatalogSubscription {
     await this.#client.unsubscribe(this.#requestId)
   }
 
-  /** The latest complete catalog the relay has, through a Joining FETCH from offset 0. */
-  async #join(): Promise<void> {
-    let fetched: Awaited<ReturnType<CatalogClient['fetch']>>
-    try {
-      fetched = await this.#client.fetch({
-        priority: 0,
-        groupOrder: GroupOrder.Original,
-        typeAndProps: { type: FetchType.Relative, props: { joiningRequestId: this.#requestId, joiningStart: 0n } },
-      })
-    } catch (error) {
-      logger.warn('catalog', `joining FETCH failed: ${errorMessage(error)}`)
-      return
-    }
-    if (fetched instanceof RequestError) {
-      // E.g. the relay holds no catalog object yet: the next group comes on the subscription.
-      logger.log('catalog', `joining FETCH refused: ${fetched.reasonPhrase.phrase}`)
-      return
-    }
-    void this.#read(fetched.stream, 'fetch')
-  }
-
-  async #read(stream: ReadableStream<MoqtObject>, source: 'fetch' | 'subscription'): Promise<void> {
-    // A FETCH answered after close: nothing reads it.
-    if (this.#closed) {
-      void stream.cancel().catch(() => {})
-      return
-    }
+  async #read(stream: ReadableStream<MoqtObject>): Promise<void> {
     const reader = stream.getReader()
     this.#readers.add(reader)
     try {
       for (;;) {
         const { done, value } = await reader.read()
         if (done || this.#closed) break
-        this.#accept(value, source)
+        this.#accept(value)
       }
     } catch (error) {
-      if (!this.#closed) logger.debug('catalog', `${source} stream failed: ${errorMessage(error)}`)
+      if (!this.#closed) logger.debug('catalog', `subscription stream failed: ${errorMessage(error)}`)
     } finally {
       this.#readers.delete(reader)
       reader.releaseLock()
     }
-    if (source === 'subscription') {
-      this.#ended = true
-      if (this.#latest && !this.#closed) logger.warn('catalog', 'catalog subscription ended')
-      this.#fail(new Error('Catalog subscription ended before a catalog arrived'))
-    }
+    this.#ended = true
+    if (this.#latest && !this.#closed) logger.warn('catalog', 'catalog subscription ended')
+    this.#fail(new Error('Catalog subscription ended before a catalog arrived'))
   }
 
-  #accept(object: MoqtObject, source: 'fetch' | 'subscription'): void {
+  #accept(object: MoqtObject): void {
     const { group, object: id } = object.location
     if (object.isEndOfGroup() || !object.payload) return
     if (id !== 0n) {
@@ -208,7 +184,7 @@ export class CatalogSubscription {
     }
     const first = this.#latest === null
     this.#latest = catalog
-    logger.log('catalog', `catalog group ${group} from the ${source}: ${catalog.model.getTracks().length} track(s)`)
+    logger.log('catalog', `catalog group ${group}: ${catalog.model.getTracks().length} track(s)`)
     if (first) {
       this.#resolveFirst(catalog)
       return

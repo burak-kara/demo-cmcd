@@ -21,7 +21,7 @@ missing, say so and stop; do not review from memory.
 - draft-ietf-moq-msf-01: catalog and track rules.
 - draft-ietf-moq-cmsf-01: CMAF media tracks in MSF (`cmaf` packaging, init
   data in `initDataList` / `initRef`).
-- draft-ietf-moq-transport-18: MOQT, for how CMCD tracks are published.
+- draft-ietf-moq-transport-22: MOQT, for how CMCD tracks are published.
 - `dev/conformance/cmcd/records.json` and `docs/conformance.md`: what a valid record is; every
   receiver (`packages/cmcd`, `apps/collector/src/record.rs`) must agree with it.
 - The review decisions already taken, in the lessons file that `CLAUDE.local.md` names. Do not

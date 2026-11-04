@@ -31,21 +31,11 @@ export interface RelayConnection {
 }
 
 /** The part of {@link MOQtailClient} {@link closeClient} uses. */
-export type ClosableClient = Pick<MOQtailClient, 'disconnect' | 'webTransport'>
+export type ClosableClient = Pick<MOQtailClient, 'disconnect'>
 
-/**
- * Disconnects `client`, then closes its WebTransport session. The pinned moqtail-ts
- * `disconnect()` never closes it, so the session would stay open
- * until the page unloads. Drop the `close()` once the pin has the fix.
- */
+/** Disconnects `client`, which also closes its WebTransport session; a failure is only logged. */
 export async function closeClient(client: ClosableClient): Promise<void> {
   await client.disconnect().catch((error) => logger.debug('relay', 'disconnect failed', error))
-  try {
-    client.webTransport.close()
-  } catch (error) {
-    // Already closed: by the peer, or by a disconnect() that does it.
-    logger.debug('relay', 'WebTransport close failed', error)
-  }
 }
 
 export interface ConnectRelayOptions {
@@ -98,11 +88,9 @@ if (import.meta.vitest) {
       onDataReceived?: (data: unknown) => void
       onSessionTerminated?: (reason?: unknown) => void
       disconnect: () => Promise<void>
-      webTransport: { close: () => void }
     } = {
       log,
       disconnect: async () => void log.push('disconnect'),
-      webTransport: { close: () => void log.push('close') },
     }
     return client
   }
@@ -136,22 +124,21 @@ if (import.meta.vitest) {
       await expect(connection.closed).resolves.toBe(reason)
     })
 
-    it('close disconnects, then closes the WebTransport session', async () => {
+    it('close disconnects', async () => {
       const client = fakeClient()
       const connection = await connectRelay('moqt://relay.test', {
         connect: async () => client as unknown as MOQtailClient,
       })
       await connection.close()
-      expect(client.log).toEqual(['disconnect', 'close'])
+      expect(client.log).toEqual(['disconnect'])
     })
 
-    it('closeClient survives a session that is already closed', async () => {
+    it('closeClient survives a failed disconnect', async () => {
       const client = fakeClient()
-      client.webTransport.close = () => {
+      client.disconnect = async () => {
         throw new Error('already closed')
       }
       await expect(closeClient(client as unknown as ClosableClient)).resolves.toBeUndefined()
-      expect(client.log).toEqual(['disconnect'])
     })
   })
 }

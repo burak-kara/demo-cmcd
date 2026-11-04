@@ -89,9 +89,6 @@ class FakeClient {
     this.log.push('disconnect')
   }
 
-  /** Closed after disconnect: the pinned disconnect() leaves the session open. */
-  readonly webTransport = { close: () => void this.log.push('close') }
-
   /** The relay went away. */
   terminate() {
     this.onSessionTerminated?.(new Error('relay closed'))
@@ -197,7 +194,7 @@ describe('CmcdSession', () => {
     await vi.advanceTimersByTimeAsync(1000)
     await s.ready
     connected(client as unknown as CmcdClient)
-    await vi.waitFor(() => expect(client.log).toEqual(['disconnect', 'close']))
+    await vi.waitFor(() => expect(client.log).toEqual(['disconnect']))
   })
 
   it('ends a PUBLISH accepted after the timeout', async () => {
@@ -273,7 +270,7 @@ describe('CmcdSession', () => {
     await vi.waitFor(() => expect(collector.objects.map((o) => o.location.group)).toEqual([0n, 1n]))
     await s.stop()
     expect(relay.log).toEqual(['publishDone 2'])
-    expect(collector.log).toEqual(['publishDone 2', 'disconnect', 'close'])
+    expect(collector.log).toEqual(['publishDone 2', 'disconnect'])
   })
 
   it('fails only the relay targets when the relay connection closes', async () => {
@@ -393,7 +390,7 @@ describe('CmcdSession', () => {
     await s.stop()
     expect(states(client)).toEqual(['q'])
     // TRACK_ENDED (0x2), not the library default INTERNAL_ERROR (0x0).
-    expect(client.log).toEqual(['publishDone 2', 'disconnect', 'close'])
+    expect(client.log).toEqual(['publishDone 2', 'disconnect'])
   })
 
   it('sends reports made before PUBLISH_OK when stopped early', async () => {
@@ -404,7 +401,7 @@ describe('CmcdSession', () => {
     client.accept()
     await stopping
     expect(states(client)).toEqual(['s'])
-    expect(client.log).toEqual(['publishDone 2', 'disconnect', 'close'])
+    expect(client.log).toEqual(['publishDone 2', 'disconnect'])
   })
 
   it('waits for the last group to be written, then sends PUBLISH_DONE even if it never is', async () => {
@@ -419,7 +416,7 @@ describe('CmcdSession', () => {
     expect(client.log).toEqual([])
     await vi.advanceTimersByTimeAsync(1_100)
     await stopping
-    expect(client.log).toEqual(['publishDone 2', 'disconnect', 'close'])
+    expect(client.log).toEqual(['publishDone 2', 'disconnect'])
   })
 
   it('does not end a failed target but still disconnects', async () => {
@@ -430,7 +427,7 @@ describe('CmcdSession', () => {
     client.accept()
     await s.ready
     await s.stop()
-    expect(client.log).toEqual(['disconnect', 'close'])
+    expect(client.log).toEqual(['disconnect'])
   })
 
   it('fails a live target when its connection is lost', async () => {

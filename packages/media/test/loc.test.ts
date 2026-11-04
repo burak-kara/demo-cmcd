@@ -35,6 +35,6 @@ describe('LOC wall clock (draft-ietf-moq-loc-04)', () => {
 
   it('returns undefined without a Timestamp', () => {
     expect(locWallClockMs(null)).toBeUndefined()
-    expect(locWallClockMs(new LOCProperties().addVideoFrameMarking(1).build())).toBeUndefined()
+    expect(locWallClockMs(new LOCProperties().addVideoFrameMarking(true).build())).toBeUndefined()
   })
 })

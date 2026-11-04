@@ -69,9 +69,10 @@ export const SILENT_AUDIO_CONFIG = {
 } satisfies AudioEncoderConfig & { codec: 'opus' };
 
 /**
- * How often an unchanged catalog is published again. Viewers get the latest one with a Joining
- * FETCH (MSF-01 §5), so this only refreshes it for caches that may have dropped it (§5: "after a
- * period of time has passed such that the catalog object might fall out of cache").
+ * How often an unchanged catalog is published again. Viewers get the latest one with a fill of
+ * the current group (MOQT draft-22 §3.5; MSF-01 §5 says Joining FETCH), so this only refreshes it
+ * for caches that may have dropped it (MSF-01 §5: "after a period of time has passed such that
+ * the catalog object might fall out of cache").
  */
 export const CATALOG_INTERVAL_MS = 10_000;
 

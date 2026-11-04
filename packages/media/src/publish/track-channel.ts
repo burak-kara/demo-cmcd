@@ -30,13 +30,7 @@ import {
 /** The part of {@link MOQtailClient} publishing uses; tests supply a fake. */
 export type PublishClient = Pick<
   MOQtailClient,
-  | 'addOrUpdateTrack'
-  | 'publish'
-  | 'publishNamespace'
-  | 'unpublishNamespace'
-  | 'disconnect'
-  | 'webTransport'
-  | 'onSessionTerminated'
+  'addOrUpdateTrack' | 'publish' | 'publishNamespace' | 'unpublishNamespace' | 'disconnect' | 'onSessionTerminated'
 >
 
 export interface PushOptions {
@@ -131,7 +125,7 @@ export class TrackChannel {
     }
     const properties = new LOCProperties()
     if (options.timestampUs !== undefined) properties.addTimestamp(options.timestampUs)
-    if (options.keyFrame !== undefined) properties.addVideoFrameMarking(options.keyFrame ? 1 : 0)
+    if (options.keyFrame !== undefined) properties.addVideoFrameMarking(options.keyFrame)
     const built = properties.build()
     const object = MoqtObject.newWithPayload(
       this.#ftn,

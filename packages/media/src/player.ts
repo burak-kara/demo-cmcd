@@ -16,9 +16,10 @@
 
 import {
   CMSFCatalog,
-  FilterType,
   FullTrackName,
   GroupOrder,
+  LocationFilter,
+  LocationFilterType,
   logger,
   MOQtailClient,
   MoqtObject,
@@ -393,13 +394,14 @@ export class Player {
     const result = await this.#client.subscribe({
       fullTrackName: ftn,
       groupOrder: GroupOrder.Original,
-      filterType: FilterType.NextGroupStart,
+      // StartGroup 0: the Next Group (draft-ietf-moq-transport-22 §9.20.9), a join point.
+      locationFilter: new LocationFilter(LocationFilterType.RelativeStart, 0n),
       forward: true,
       priority: params.priority ?? 0,
     })
     if (this.#disposed) {
-      // Answered after dispose: on a shared session, a subscription left open would refuse
-      // the next player's SUBSCRIBE for this track (DuplicateSubscription).
+      // Answered after dispose: on a shared session, a subscription left open would keep
+      // sending this track's objects, which nobody reads.
       if (!(result instanceof RequestError)) await this.#client.unsubscribe(result.requestId)
       throw disposedError()
     }

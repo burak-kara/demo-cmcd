@@ -30,7 +30,7 @@ The publisher's catalog lists a CMCD publish track per target, and a player publ
 ```
 
 - **`collector`**: the track's `connectionUri` names the collector, and MSF-01 §5.2.36 says a player then "MUST establish a new MOQT connection to this URI for publishing the track data". The player keeps watching through the relay and publishes its CMCD track on a second MOQT session, to the collector.
-- **`relay`**: the track has no `connectionUri`, so the player publishes it on the connection that delivered the catalog (MSF-01 §5.2.36): the WebTransport session it watches on, with no connection to the collector. With `--relay-url`, the collector connects to that relay and sends SUBSCRIBE_TRACKS for its namespace prefix; the relay then pushes a PUBLISH for every CMCD track published there, now and later (draft-ietf-moq-transport-18). The relay knows nothing about CMCD.
+- **`relay`**: the track has no `connectionUri`, so the player publishes it on the connection that delivered the catalog (MSF-01 §5.2.36): the WebTransport session it watches on, with no connection to the collector. With `--relay-url`, the collector connects to that relay and sends SUBSCRIBE_TRACKS for its namespace prefix; the relay then pushes a PUBLISH for every CMCD track published there, now and later (draft-ietf-moq-transport-22 §3.6). The relay knows nothing about CMCD.
 
 The [README](../../README.md#connections) lists the sessions each viewer opens per choice of targets.
 
@@ -39,23 +39,23 @@ Each target has its own namespace (`cmcd/relay/…`, `cmcd/collector/…`): MSF-
 On either route, the collector:
 
 - completes SETUP (as the server for a player, as the client for a relay);
-- answers a PUBLISH under its namespace prefix with PUBLISH_OK (forward = 1);
-- reads the track's objects from subgroup streams and datagrams, and discards padding datagrams (draft-ietf-moq-transport-18 §11.5.2);
+- answers a PUBLISH under its namespace prefix with PUBLISH_OK, which carries no parameter (draft-ietf-moq-transport-22 §9.3): FORWARD stays the publisher's 1;
+- reads the track's objects from subgroup streams and datagrams, and discards padding datagrams (§11.5.2);
 - refuses every other request.
 
 It refuses a PUBLISH with REQUEST_ERROR when:
 
-| Code                     | When                                                                 |
-| ------------------------ | -------------------------------------------------------------------- |
-| `UNAUTHORIZED`           | the namespace is outside `--namespace-prefix`                        |
-| `DUPLICATE_SUBSCRIPTION` | the connection already has an open publication of that track (§5.1)  |
-| `UNSUPPORTED_EXTENSION`  | the PUBLISH carries a Mandatory Track Property (§2.5.1)              |
-| `EXCESSIVE_LOAD`         | the connection is at its publication limit (see [Options](#options)) |
+| Code                    | When                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `UNAUTHORIZED`          | the namespace is outside `--namespace-prefix`                                                                |
+| `UNINTERESTED`          | the connection already has an open publication of that track (§3.1, §9.8): its records would be stored twice |
+| `UNSUPPORTED_EXTENSION` | the PUBLISH carries a Mandatory Track Property (§3.7)                                                        |
+| `EXCESSIVE_LOAD`        | the connection is at its publication limit (see [Options](#options))                                         |
 
 It closes the session when the peer breaks the protocol:
 
-- `INVALID_REQUEST_ID`: a Request ID of the wrong parity or used before (§10.1). A player's are even, the relay's odd.
-- `DUPLICATE_TRACK_ALIAS`: a PUBLISH reuses the alias of another open track.
+- `INVALID_REQUEST_ID`: a Request ID of the wrong parity or used before (§6.4.2.1). A player's are even, the relay's odd.
+- `DUPLICATE_TRACK_ALIAS`: a PUBLISH reuses the alias of another open track (§3.1.3). Two publications of one track may share an alias.
 - `PROTOCOL_VIOLATION`, for any of:
   - a request stream that does not begin with a request;
   - a message other than GOAWAY on the control stream;
@@ -317,7 +317,7 @@ Without `--env-file`, ClickHouse creates its users with the default passwords, a
 | The collector exits with `starting the QUIC endpoint`                                                                                                     | The certificate is missing, or the port is in use. Check `--cert-file`/`--key-file` and that you run from the repository root; `lsof -nP -iUDP:4443` shows who holds the port.                                         |
 | The Watch tab shows the CMCD target as failed, and the collector logs nothing                                                                             | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.                                               |
 | The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                                                                 |
-| The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-18, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-18.                                      |
+| The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-22, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-22.                                      |
 | Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                                                                   |
 | The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                                                             |
 | Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                                                         |
@@ -329,6 +329,7 @@ Reports come from untrusted players.
 - A payload over 64 KiB is not parsed or stored. It is still read in full first: `moqtail-rs` has no object size limit yet.
 - A data stream for a track alias that no PUBLISH named is read to its end and dropped. A track stays known for 5 s after its PUBLISH request ends, for objects still in flight; its alias is free again at once.
 - A connection may open up to two data streams per publication at once (a group's stream can still be open when the next group's starts), plus its control streams. The relay connection counts `--relay-max-publications` publications. QUIC's default of 100 streams would let only 99 viewers report through the relay at a time.
+- A second PUBLISH of a track already open on the connection is refused (UNINTERESTED), so its records are not stored twice. If the publisher gives it the same Track Alias as the open one (draft-22 §3.1.3 allows it) and sends objects before it reads the refusal, those objects cannot be told apart from the open track's and are stored again. The relay at the pin assigns aliases per subscription by default.
 - The collector remembers the last 1024 Request IDs of a connection. An older ID is refused as if it were a duplicate.
 - On the relay route, reports the relay received while the collector was not subscribed are not pushed later: a collector restart loses the reports made meanwhile.
 - Rows are queued (8192) and written in batches of up to 10 000 rows, or once a second. When ClickHouse falls behind, new rows are dropped rather than held. A batch that fails to write is lost.

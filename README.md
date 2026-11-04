@@ -2,7 +2,7 @@
 
 Players watching a live MOQT stream report CMCD v2 (CTA-5004-B, Event Mode) back over MOQT, following [draft-wilaw-moq-cmcd-event-timeline-00](https://datatracker.ietf.org/doc/draft-wilaw-moq-cmcd-event-timeline/): straight to a collector, through the relay, or both ([How viewers report CMCD](#how-viewers-report-cmcd)). The collector stores the reports in ClickHouse, and a Grafana dashboard shows them live.
 
-It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-18), pinned as a git submodule. The catalog and media tracks follow the MOQT Streaming Format, draft-ietf-moq-msf-01, with CMAF-packaged media as draft-ietf-moq-cmsf-01 defines it. Where the demo departs from them is under [Known limitations](#known-limitations).
+It is built on [MOQtail](https://github.com/moqtail/moqtail) (draft-ietf-moq-transport-22), pinned as a git submodule. The catalog and media tracks follow the MOQT Streaming Format, draft-ietf-moq-msf-01, with CMAF-packaged media as draft-ietf-moq-cmsf-01 defines it. Where the demo departs from them is under [Known limitations](#known-limitations).
 
 ```
 publisher ──── catalog, media ────► relay ◄═══ one WebTransport session per viewer ═══► player
@@ -24,7 +24,7 @@ publisher ──── catalog, media ────► relay ◄═══ one Web
   - Each track's init segment is in the catalog's `initDataList`, named by the track's `initRef` (CMSF-01 §3.1). Every media track is marked `isLive`.
   - The catalog goes out as soon as every track has its init segment, and no media object goes before it (MSF-01 §11.2). An unchanged catalog is sent again every 10 s, for caches.
   - Group IDs start at the wall clock in ms, so a later **Go Live** under the same namespace continues above the earlier groups (MSF-01 §6.1).
-- **Viewer.** **Connect** opens one session to the relay and subscribes once to the catalog, with a Joining FETCH from offset 0 (MSF-01 §5).
+- **Viewer.** **Connect** opens one session to the relay and subscribes once to the catalog, from the Next Object with a fill of the current group (MOQT §3.5), so the latest catalog arrives at once. MSF-01 §5 asks for a Joining FETCH (offset 0), which draft-22 no longer has; the fill is its replacement.
   - The latest catalog arrives at once: 30–42 ms after **Connect** against the local relay.
   - Later catalogs come over the subscription and refresh the track list.
   - Track switches play from the catalog the session already holds.
@@ -56,7 +56,7 @@ MSF-01 §5.2.36 decides where a viewer publishes each track: with a `connectionU
 
 - The viewer opens its relay session on **Connect** and keeps it, with its one catalog subscription, across track switches. On a new **Connect** or a reset, it closes the session only after the CMCD session has sent its last report and PUBLISH_DONE. The demo closes the WebTransport session itself, as the pinned library's `disconnect()` leaves it open; so does the Collector target.
 - If the relay session ends, playback stops with an error, and the targets still connected report `e` with `ec` `RELAY_CONNECTION_LOST`, then `sta=f`; the Relay target ends with the session (see [Known limitations](#known-limitations)).
-- The publisher has one session to the relay. The collector has one raw-QUIC connection to it (ALPN `moqt-18`), which carries every viewer's Relay target.
+- The publisher has one session to the relay. The collector has one raw-QUIC connection to it (ALPN `moqt-22`), which carries every viewer's Relay target.
 - Measured with `dev/e2e/hidden-viewer.mjs`:
   - with `TARGETS=relay` and `both`, the relay sees one WebTransport session for the publisher and one per viewer;
   - with `RECONNECTS`, each new **Connect** ends the previous session at the relay and at the collector.
@@ -162,7 +162,7 @@ npm run format && cargo fmt --check
 
 ## The moqtail pin
 
-`vendor/moqtail` is pinned to a commit of `moqtail/moqtail` main, because no release implements draft-18 yet. `npm` resolves `moqtail` to the submodule's `libs/moqtail-ts` (a workspace), and the collector depends on its `libs/moqtail-rs` by path. To move the pin:
+`vendor/moqtail` is pinned to a commit of `moqtail/moqtail` main (draft-22). `npm` resolves `moqtail` to the submodule's `libs/moqtail-ts` (a workspace), and the collector depends on its `libs/moqtail-rs` by path. To move the pin:
 
 ```bash
 git -C vendor/moqtail fetch origin
@@ -171,7 +171,7 @@ git add vendor/moqtail
 npm install && npm run setup && npm run build && npm test && cargo test
 ```
 
-Once MOQtail publishes a draft-18 release, the submodule can give way to the npm package and the crate.
+MOQtail now publishes draft-22 releases (npm `moqtail` 0.15.0 and crate `moqtail` 0.17.0, 2026-11-02, the versions the pin builds): the submodule can give way to them. The local relay still runs from the submodule.
 
 ## Known limitations
 
@@ -180,13 +180,13 @@ What the pinned MOQtail does not do yet is worked around here or listed below.
 - **Ending a CMCD track.** The library drops Objects still queued when a live track's source closes, so the player polls the publication until its last report is written (at most 6 s) before ending the track.
 - **CMCD through the relay is best effort.** The relay keeps no CMCD it received while no collector was subscribed: reports made while the collector is down, or before it subscribes, are lost, and the viewer's report count still includes them. The dashboard's **Reports per target** panel shows the gaps. The relay authorizes nothing, so any client can subscribe to every viewer's reports or publish fake ones.
 - **One relay session per Connect.** The player and the Relay target share it ([Connections](#connections)). When it ends, or when moqtail-ts ends it after one failed request (it disconnects on any unexpected error in `subscribe`, `publish` and the like), playback stops with an error, reported as `ec` `RELAY_CONNECTION_LOST`, and the Relay target fails until the next **Connect**. A track switch does not reconnect.
-- **Restart the relay after closing many sessions at once.** When two sessions that publish on the relay end together (closing Chrome with a publisher and viewers that report to the **Relay** target), the pinned relay can deadlock: it still accepts sessions but answers no PUBLISH, so **Go Live** stays at "Connecting…". Its log then ends at `Received Publish message`, and has fewer `cleanup done` lines than `connection closed (` lines. Restart the relay. `dev/manual/open-tabs.mjs` closes its tabs one at a time on Ctrl-C to avoid it.
-- **PUBLISH_DONE reports 0 streams.** A relay does not wait for streams still in flight, so a CMCD track published on the **relay** can lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
+- **PUBLISH_DONE goes before the last streams.** moqtail-ts sends it as soon as the track ends, with the number of streams it opened; whether the relay then waits for streams still in flight is not measured, so a CMCD track published on the **relay** may lose its last group. A track published straight to the collector does not: the collector reads every stream to its end.
 - **No signal when a publication ends on its own** (a failed write). A CMCD target fails when its connection is lost, not otherwise.
 - **Catalog fields.** The library's catalog model drops `publishTracks`, `isLive` and the audio `samplerate` / `channelConfig`, and knows only a per-track `initData`, where CMSF-01 §3.1 puts init segments in an `initDataList` that tracks name by `initRef`. `packages/msf` reads and writes these fields itself, and checks the catalog version.
 - **Collector.** The catalog's `token` is not checked, and an oversized object is read in full before it is dropped; see the collector's [Limits](apps/collector/README.md#limits).
 - **Clocks.** `ltc` is the viewer's clock minus the publisher's LOC Timestamp, so publisher and viewers need synchronized clocks (NTP); any skew adds to `ltc`. A viewer whose clock is behind the publisher's by more than the actual latency reports no `ltc`. Aggregate over time by `received_at`, not `ts` (see the collector's [Storage](apps/collector/README.md#storage)).
-- **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session, from the catalog the session already holds (one catalog subscription per **Connect**, MSF-01 §5): it creates a new MediaSource and subscribes to the chosen tracks again, instead of changing subscriptions in place. The `s` state after a switch includes that rebuild, not only a MOQT subscription change. The pinned relay refuses a second subscription to a track on one session (`DuplicateSubscription`), and an unsubscribe can still be in flight when the next player subscribes to the same track; runs of 10 switches 300 ms and 50 ms apart and a 30-switch soak saw no refusal, but it is not guaranteed.
+- **Track switch rebuilds the player.** Changing tracks disposes the player and builds another on the same MOQT session, from the catalog the session already holds (one catalog subscription per **Connect**, MSF-01 §5): it creates a new MediaSource and subscribes to the chosen tracks again, instead of changing subscriptions in place. The `s` state after a switch includes that rebuild, not only a MOQT subscription change. Draft-22 allows concurrent subscriptions to a track (MOQT §3.1), so an unsubscribe still in flight when the next player subscribes no longer gets that SUBSCRIBE refused.
+- **Catalog join.** MSF-01 §5 says a viewer MUST get the catalog with a Joining FETCH (offset 0), which draft-22 no longer has (draft-20 removed it). The viewer uses its replacement, a SUBSCRIBE from the Next Object with a fill of the current group (MOQT §3.4, §3.5).
 - **Audio pairing.** The viewer plays the first audio track of the catalog, whatever video it plays: with several sources, a camera viewer gets `screen-audio` or `test-audio`.
 - **Stop sharing.** When the browser ends a screen share, `screen` and `screen-audio` stop, but the publisher stays live and its catalog still lists them.
 - **Final report on close.** Closing the tab stops reporting on `pagehide`, but the browser may end the page before the last report (`sta` = `q`) is sent; a session can end without it.

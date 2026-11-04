@@ -164,8 +164,6 @@ describe('CatalogPublisher', () => {
 /** A connection that, like MOQtailClient, calls onSessionTerminated whenever it ends. */
 class FakeConnection extends FakeClient {
   onSessionTerminated?: (reason?: unknown) => void
-  closedSession = false
-  readonly webTransport = { close: () => void (this.closedSession = true) }
   async publishNamespace() {
     return { requestId: 0n }
   }
@@ -196,12 +194,5 @@ describe('PublishSession', () => {
     const session = await open(client, (reason) => closed.push(reason))
     await session.close()
     expect(closed).toEqual([])
-  })
-
-  it('closes the WebTransport session that disconnect() leaves open', async () => {
-    const client = new FakeConnection()
-    const session = await open(client, () => {})
-    await session.close()
-    expect(client.closedSession).toBe(true)
   })
 })

@@ -27,7 +27,6 @@ use bytes::Bytes;
 use moqtail::model::common::reason_phrase::ReasonPhrase;
 use moqtail::model::common::tuple::{Tuple, TupleField};
 use moqtail::model::common::varint::BufVarIntExt;
-use moqtail::model::control::constant::GroupOrder;
 use moqtail::model::control::control_message::ControlMessage;
 use moqtail::model::control::publish::Publish;
 use moqtail::model::control::request_error::RequestError;
@@ -36,7 +35,6 @@ use moqtail::model::control::setup::{Setup, SetupSender};
 use moqtail::model::data::datagram::Datagram;
 use moqtail::model::data::padding::PADDING_DATAGRAM_TYPE;
 use moqtail::model::error::{RequestErrorCode, TerminationCode};
-use moqtail::model::parameter::message_parameter::MessageParameter;
 use moqtail::model::parameter::setup_option::SetupOption;
 use moqtail::model::property::track_property::has_unsupported_mandatory;
 use moqtail::transport::connection::{
@@ -131,7 +129,7 @@ impl Track {
   }
 }
 
-/// The Request IDs a peer has used on one connection (draft-ietf-moq-transport-18 §10.1):
+/// The Request IDs a peer has used on one connection (draft-ietf-moq-transport-22 §6.4.2.1):
 /// a client's are even, a server's odd, and none may repeat. Requests travel on separate
 /// streams and may arrive out of order, so the last [`REQUEST_ID_MEMORY`] IDs are kept, and
 /// an ID older than all of them is refused like a duplicate: the peer would have had to
@@ -208,7 +206,7 @@ enum Verdict {
 struct Conflicts {
   /// An open publication has the same full track name.
   same_track: bool,
-  /// An open publication has the same Track Alias.
+  /// An open publication of another track has the same Track Alias.
   same_alias: bool,
 }
 
@@ -219,16 +217,17 @@ fn judge(
   max_publications: usize,
   conflicts: Conflicts,
 ) -> Verdict {
+  if conflicts.same_alias {
+    // One alias for two tracks closes the session (draft-ietf-moq-transport-22 §3.1.3).
+    return Verdict::Close(TerminationCode::DuplicateTrackAlias);
+  }
   if conflicts.same_track {
-    // A second subscription to a track (draft-ietf-moq-transport-18 §5.1).
+    // A second subscription to a track is allowed (§3.1), but its records would be stored
+    // twice: the collector keeps one per track (§9.8, UNINTERESTED).
     return Verdict::Refuse(
-      RequestErrorCode::DuplicateSubscription,
+      RequestErrorCode::Uninterested,
       "this track is already published on this connection",
     );
-  }
-  if conflicts.same_alias {
-    // A Track Alias already in use closes the session (draft-ietf-moq-transport-18 §3.5).
-    return Verdict::Close(TerminationCode::DuplicateTrackAlias);
   }
   if !publish.track_namespace.starts_with(prefix) {
     return Verdict::Refuse(
@@ -237,7 +236,7 @@ fn judge(
     );
   }
   if has_unsupported_mandatory(&publish.track_properties) {
-    // draft-ietf-moq-transport-18 §2.5.1: none is understood here.
+    // draft-ietf-moq-transport-22 §3.7: none is understood here.
     return Verdict::Refuse(
       RequestErrorCode::UnsupportedExtension,
       "the track has a Mandatory Track Property this collector does not support",
@@ -254,7 +253,7 @@ fn judge(
 
 impl Publications {
   /// `peer_is_server`: whether the peer opened the connection as the server, as the relay
-  /// does when the collector dials it, which decides its Request IDs' parity (§10.1).
+  /// does when the collector dials it, which decides its Request IDs' parity (§6.4.2.1).
   fn new(target: Target, limit: PublicationLimit, peer_is_server: bool) -> Self {
     Self {
       target,
@@ -282,9 +281,10 @@ impl Publications {
       same_track: tracks
         .values()
         .any(|track| track.is_open() && track.is_named_by(publish)),
+      // Concurrent subscriptions to one track may share an alias (§3.1.3).
       same_alias: tracks
         .get(&publish.track_alias)
-        .is_some_and(|track| track.is_open()),
+        .is_some_and(|track| track.is_open() && !track.is_named_by(publish)),
     };
     let verdict = judge(publish, &collector.prefix, counted, max, conflicts);
     if verdict == Verdict::Accept {
@@ -419,8 +419,8 @@ async fn setup(connection: &TransportConnection) -> Result<ControlStreamHandler,
 }
 
 /// Reads the control stream for the life of `connection`. After SETUP only GOAWAY may come
-/// on it (draft-ietf-moq-transport-18 §10, Table 5); anything else, a malformed message, or
-/// the stream closing while the session lives (§3.3) closes the session.
+/// on it (draft-ietf-moq-transport-22 §9, Table 5); anything else, a malformed message, or
+/// the stream closing while the session lives (§6.3) closes the session.
 pub async fn read_control(mut control: ControlStreamHandler, connection: TransportConnection) {
   loop {
     match control.next_message().await {
@@ -445,7 +445,7 @@ pub async fn read_control(mut control: ControlStreamHandler, connection: Transpo
           return;
         }
         // The library reports a reset as INTERNAL_ERROR; a control stream that ends while the
-        // session lives is a PROTOCOL_VIOLATION (§3.3).
+        // session lives is a PROTOCOL_VIOLATION (§6.3).
         let code = match code {
           TerminationCode::InternalError => TerminationCode::ProtocolViolation,
           other => other,
@@ -539,6 +539,13 @@ async fn handle_request(
   }
 }
 
+/// The PUBLISH_OK (a REQUEST_OK) for an accepted PUBLISH. It carries no parameter: draft-22
+/// allows only EXPIRES there (draft-ietf-moq-transport-22 §9.3), and a subscription parameter,
+/// FORWARD or GROUP_ORDER, is a PROTOCOL_VIOLATION. FORWARD stays 1, the publisher's value.
+fn publish_ok() -> ControlMessage {
+  ControlMessage::RequestOk(Box::new(RequestOk::new(vec![])))
+}
+
 /// Answers an accepted PUBLISH, then reads its request stream until the publisher
 /// closes it after PUBLISH_DONE.
 async fn serve_publication(
@@ -548,16 +555,7 @@ async fn serve_publication(
   namespace: &str,
   alias: u64,
 ) {
-  // FORWARD 1 is also the default when omitted (draft-ietf-moq-transport-18 §10.2.12).
-  let ok = RequestOk::new(vec![
-    MessageParameter::new_forward(true),
-    MessageParameter::new_group_order(GroupOrder::Ascending),
-  ]);
-  if stream
-    .send(&ControlMessage::RequestOk(Box::new(ok)))
-    .await
-    .is_err()
-  {
+  if stream.send(&publish_ok()).await.is_err() {
     return;
   }
 
@@ -571,7 +569,7 @@ async fn serve_publication(
         "CMCD publication ended"
       ),
       ControlMessage::RequestUpdate(update) => {
-        // It consumes a Request ID (§10.1). The collector does not answer it yet.
+        // It consumes a Request ID (§6.4.2.1). The collector does not answer it yet.
         if let Err(code) = publications.use_request_id(update.request_id) {
           warn!(remote = %connection.remote_address(), id = update.request_id, "invalid Request ID closes the session");
           close(connection, code, "invalid Request ID");
@@ -581,7 +579,7 @@ async fn serve_publication(
       }
       ControlMessage::Goaway(_) => debug!(namespace, alias, "GOAWAY ignored"),
       other => {
-        // No control message may be ignored (§10); none other belongs on this stream.
+        // No control message may be ignored (§9); none other belongs on this stream.
         warn!(namespace, alias, message = ?other.get_type(), "unexpected message on a PUBLISH stream");
         close(
           connection,
@@ -637,7 +635,7 @@ async fn handle_data_stream(
   }
 }
 
-/// Stores a datagram's object. A padding datagram is discarded (draft-ietf-moq-transport-18
+/// Stores a datagram's object. A padding datagram is discarded (draft-ietf-moq-transport-22
 /// §11.5.2); a datagram that does not parse closes the session (§11).
 fn handle_datagram(
   mut bytes: Bytes,
@@ -810,18 +808,41 @@ mod tests {
   }
 
   #[test]
+  fn the_publish_ok_carries_no_parameter_and_a_draft_22_peer_accepts_it() {
+    let ControlMessage::RequestOk(ok) = publish_ok() else {
+      panic!("PUBLISH_OK is a REQUEST_OK");
+    };
+    // §9.3: only EXPIRES may ride a PUBLISH_OK.
+    assert!(ok.parameters.is_empty());
+    let mut bytes = publish_ok().serialize().unwrap();
+    assert_eq!(
+      ControlMessage::deserialize(&mut bytes).unwrap(),
+      publish_ok()
+    );
+  }
+
+  #[test]
   fn refuses_a_second_publication_of_a_track() {
-    // Whatever its alias: a second subscription to the track is refused, not the session.
-    for same_alias in [false, true] {
-      let conflicts = Conflicts {
-        same_track: true,
-        same_alias,
-      };
-      assert!(matches!(
-        judge_for("cmcd/a", 0, conflicts),
-        Verdict::Refuse(RequestErrorCode::DuplicateSubscription, _)
-      ));
-    }
+    let conflicts = Conflicts {
+      same_track: true,
+      ..Conflicts::default()
+    };
+    assert!(matches!(
+      judge_for("cmcd/a", 0, conflicts),
+      Verdict::Refuse(RequestErrorCode::Uninterested, _)
+    ));
+  }
+
+  #[test]
+  fn an_alias_of_another_track_closes_the_session_before_a_second_publication_is_refused() {
+    let conflicts = Conflicts {
+      same_track: true,
+      same_alias: true,
+    };
+    assert_eq!(
+      judge_for("cmcd/a", 0, conflicts),
+      Verdict::Close(TerminationCode::DuplicateTrackAlias)
+    );
   }
 
   #[test]
@@ -952,10 +973,23 @@ mod tests {
     assert_eq!(publications.admit(&first, &collector), Verdict::Accept);
     assert!(matches!(
       publications.admit(&again, &collector),
-      Verdict::Refuse(RequestErrorCode::DuplicateSubscription, _)
+      Verdict::Refuse(RequestErrorCode::Uninterested, _)
     ));
     publications.end(1).unwrap();
     assert_eq!(publications.admit(&again, &collector), Verdict::Accept);
+  }
+
+  #[test]
+  fn a_second_publication_of_a_track_under_its_alias_is_refused_not_closed() {
+    // Concurrent subscriptions to one track may share an alias (draft-22 §3.1.3).
+    let collector = collector();
+    let publications = Publications::new(Target::Relay, PublicationLimit::Open(4), true);
+    let first = publish_in("cmcd/a", "p", 1, vec![]);
+    assert_eq!(publications.admit(&first, &collector), Verdict::Accept);
+    assert!(matches!(
+      publications.admit(&first, &collector),
+      Verdict::Refuse(RequestErrorCode::Uninterested, _)
+    ));
   }
 
   #[test]
