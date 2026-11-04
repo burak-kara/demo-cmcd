@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Creates the CMCD users (users.sql) in the local compose stack. The ClickHouse image runs
+# Creates the CMCD users (users.sql) in the compose stacks. The ClickHouse image runs
 # this from /docker-entrypoint-initdb.d once, when its data directory is empty. On an older volume,
 # run it by hand: `docker exec demo-cmcd-clickhouse-1 /cmcd/create-users.sh`.
 set -eu

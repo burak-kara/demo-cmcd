@@ -1,0 +1,147 @@
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The whole demo on one host and one host name (CMCD_HOST): the page, the collector, ClickHouse,
+# Grafana, and Caddy for TLS. The relay is MOQtail's. Run it from the repository root, with the
+# submodule checked out (docs/DEPLOY.md):
+#
+#   deploy/init-env.sh <host name> <email>      # once: writes deploy/.env.production
+#   COMMIT=$(git rev-parse --short HEAD) docker compose --env-file deploy/.env.production \
+#     -f deploy/compose.prod.yaml up -d --build
+#
+# Public ports: TCP 80 (ACME) and 443 (the page, Grafana at /grafana/), UDP 443 (the collector).
+# ClickHouse has no public port.
+
+name: demo-cmcd-prod
+
+services:
+  caddy:
+    image: caddy:2.10.2
+    restart: unless-stopped
+    depends_on: [web, grafana]
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+      CMCD_HOST: ${CMCD_HOST:?set CMCD_HOST}
+    ports:
+      - 80:80
+      - 443:443
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    # Healthy once the certificate exists; the collector starts only then.
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'test',
+          '-f',
+          '/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}/${CMCD_HOST}.crt',
+        ]
+      interval: 10s
+      retries: 60
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        COMMIT: ${COMMIT:-unknown}
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_ADMIN_PASSWORD:?set CMCD_CLICKHOUSE_ADMIN_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:?set CMCD_CLICKHOUSE_PASSWORD}
+      CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:?set CMCD_GRAFANA_PASSWORD}
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - ./clickhouse:/cmcd:ro
+      - ./clickhouse/create-users.sh:/docker-entrypoint-initdb.d/create-users.sh:ro
+      - ./clickhouse/session-log.xml:/etc/clickhouse-server/config.d/session-log.xml:ro
+      # After the entrypoint's users.d/default-user.xml, which it replaces.
+      - ./clickhouse/default-user-local.xml:/etc/clickhouse-server/users.d/zz-default-local.xml:ro
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    # The password comes from the container's environment ($$), not from this file.
+    healthcheck:
+      test: ['CMD-SHELL', 'clickhouse-client --password "$$CLICKHOUSE_PASSWORD" -q "SELECT 1"']
+      interval: 5s
+      retries: 20
+
+  grafana:
+    image: grafana/grafana:13.1.2
+    restart: unless-stopped
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    environment:
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.22.1
+      GF_SERVER_ROOT_URL: https://${CMCD_HOST}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+      # Anyone can view the dashboard; only admin signs in. The dashboard is provisioned
+      # read-only, even for admin.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${CMCD_GRAFANA_ADMIN_PASSWORD:?set CMCD_GRAFANA_ADMIN_PASSWORD}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards-cmcd/cmcd.json
+      CMCD_CLICKHOUSE_HOST: clickhouse
+      CMCD_CLICKHOUSE_PORT: 8123
+      CMCD_CLICKHOUSE_SECURE: 'false'
+      CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD}
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards-cmcd:ro
+
+  collector:
+    build:
+      context: ..
+      dockerfile: apps/collector/Dockerfile
+      args:
+        COMMIT: ${COMMIT:-unknown}
+    restart: unless-stopped
+    depends_on:
+      caddy: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+    # Root, to read the key Caddy stores with mode 0600 as root; with no capabilities and a
+    # read-only file system.
+    user: '0:0'
+    cap_drop: [ALL]
+    read_only: true
+    environment:
+      CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD}
+    command:
+      - --cert-file
+      - /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}/${CMCD_HOST}.crt
+      - --key-file
+      - /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}/${CMCD_HOST}.key
+      - --clickhouse-url
+      - http://clickhouse:8123
+      - --relay-url
+      - ${CMCD_RELAY_URL:-moqt://relay.moqtail.dev}
+    # Players connect to moqt://<CMCD_HOST>, port 443 by default (the page's default).
+    ports:
+      - 443:4443/udp
+    volumes:
+      - caddy_data:/caddy:ro
+
+volumes:
+  caddy_data:
+  caddy_config:
+  clickhouse:
+  grafana:

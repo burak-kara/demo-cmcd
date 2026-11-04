@@ -1,0 +1,24 @@
+
+
+# The edge of the production stack (compose.prod.yaml), on one host name. Caddy gets and renews
+# its Let's Encrypt certificate (HTTP-01 on port 80), and serves the page and Grafana over HTTPS.
+# The collector reads the same certificate from Caddy's storage, for WebTransport on UDP 443.
+{
+  email {$ACME_EMAIL}
+  # One issuer only, so the certificate files have a fixed path for the collector.
+  acme_ca https://acme-v02.api.letsencrypt.org/directory
+  servers {
+    # No HTTP/3: UDP 443 is the collector's.
+    protocols h1 h2
+  }
+}
+
+{$CMCD_HOST} {
+  @grafana path /grafana /grafana/*
+  handle @grafana {
+    reverse_proxy grafana:3000
+  }
+  handle {
+    reverse_proxy web:80
+  }
+}
