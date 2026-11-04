@@ -28,6 +28,7 @@ use moqtail::model::control::constant::SUPPORTED_VERSIONS;
 use moqtail::transport::connection::TransportConnection;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 use wtransport::endpoint::{IncomingSessionFuture, SessionRequest};
@@ -39,6 +40,10 @@ use crate::sink::Sink;
 
 /// How long queued records may take to reach ClickHouse on shutdown.
 const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often the certificate file is read, to serve a renewed certificate without a restart.
+/// Let's Encrypt renews 30 days before expiry, so an hour is ample.
+const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Shortest time between two lines of one [`LogThrottle`].
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -98,7 +103,10 @@ async fn main() -> Result<()> {
     shutdown,
   ));
 
-  let endpoint = cli.endpoint().await.context("starting the QUIC endpoint")?;
+  let (endpoint, mut certificate) = cli.endpoint().await.context("starting the QUIC endpoint")?;
+  let mut certificate_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
+  certificate_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+  certificate_check.tick().await;
   let collector = Arc::new(Collector {
     prefix: cli.namespace_prefix.clone(),
     max_publications: cli.max_publications as usize,
@@ -132,6 +140,7 @@ async fn main() -> Result<()> {
     tokio::select! {
       _ = tokio::signal::ctrl_c() => break,
       _ = sigterm.recv() => break,
+      _ = certificate_check.tick() => cli.reload_certificate(&endpoint, &mut certificate).await,
       incoming = endpoint.accept() => {
         let Some(incoming) = incoming else { break };
         let Ok(permit) = connections.clone().try_acquire_owned() else {

@@ -219,7 +219,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | Option                      | Default                 | Meaning                                                             |
 | --------------------------- | ----------------------- | ------------------------------------------------------------------- |
 | `--port`                    | `4443`                  | UDP port, on all interfaces                                         |
-| `--cert-file`, `--key-file` | `cert/*.pem`            | TLS certificate and key                                             |
+| `--cert-file`, `--key-file` | `cert/*.pem`            | TLS certificate and key, read again every hour (below)              |
 | `--namespace-prefix`        | `cmcd`                  | only tracks under this prefix are accepted                          |
 | `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
 | `--clickhouse-user`         | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
@@ -228,7 +228,9 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
 
-With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers it, with MOQtail's Grafana.
+With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack and MOQtail's Grafana.
+
+The collector reads `--cert-file` every hour. When its contents change, as after a renewal, it loads the certificate and the key again and logs `certificate … reloaded`: new connections get the new certificate, open ones keep theirs. If the new files do not load (for example, the key does not match the certificate yet), it logs a warning, keeps the old certificate, and tries again an hour later.
 
 `RUST_LOG` sets the log level (default `info`). At `debug`, every record is logged.
 

@@ -16,13 +16,16 @@ use std::net::{Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use moqtail::model::common::tuple::Tuple;
 use moqtail::model::control::constant::SUPPORTED_VERSIONS;
 use socket2::{Domain, Socket, Type};
-use wtransport::Identity;
+use tracing::{info, warn};
 use wtransport::quinn::{self, TransportConfig};
+use wtransport::tls::rustls::pki_types::pem::PemObject;
+use wtransport::tls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use wtransport::tls::{WEBTRANSPORT_ALPN, rustls};
 
 /// Accepts the CMCD tracks that players publish to it and stores their records in
 /// ClickHouse (draft-wilaw-moq-cmcd-event-timeline). A publisher points players here
@@ -140,13 +143,72 @@ pub fn uni_stream_limit(publications: u64) -> Result<quinn::VarInt> {
 
 impl Cli {
   /// A QUIC endpoint for both transports on one port: ALPN `h3` is WebTransport, a MOQT
-  /// version string is raw QUIC (as the relay does).
-  pub async fn endpoint(&self) -> Result<quinn::Endpoint> {
-    let identity = Identity::load_pemfiles(&self.cert_file, &self.key_file).await?;
-    let mut tls_config = wtransport::tls::server::build_default_tls_config(identity);
-    for version in SUPPORTED_VERSIONS.replace(' ', "").split(',') {
-      tls_config.alpn_protocols.push(version.as_bytes().to_vec());
+  /// version string is raw QUIC (as the relay does). Also returns the certificate file's
+  /// contents it serves, for [`Cli::reload_certificate`].
+  pub async fn endpoint(&self) -> Result<(quinn::Endpoint, Vec<u8>)> {
+    let runtime =
+      quinn::default_runtime().ok_or_else(|| anyhow::anyhow!("no async runtime for QUIC"))?;
+    let (config, certificate) = self.server_config().await?;
+    let endpoint = quinn::Endpoint::new(
+      quinn::EndpointConfig::default(),
+      Some(config),
+      bind_dual_stack(self.port)?,
+      runtime,
+    )?;
+    Ok((endpoint, certificate))
+  }
+
+  /// Serves new connections with the certificate file's contents once they differ from
+  /// `loaded`, as after a renewal; open connections keep the certificate they started with.
+  /// On an error, the endpoint and `loaded` stay as they are, so the next check tries again.
+  pub async fn reload_certificate(&self, endpoint: &quinn::Endpoint, loaded: &mut Vec<u8>) {
+    match tokio::fs::read(&self.cert_file).await {
+      Ok(current) if current == *loaded => return,
+      Ok(_) => {}
+      Err(e) => {
+        warn!("reading the certificate {} failed: {e}", self.cert_file);
+        return;
+      }
     }
+    match self.server_config().await {
+      Ok((config, certificate)) => {
+        endpoint.set_server_config(Some(config));
+        *loaded = certificate;
+        info!("certificate {} reloaded", self.cert_file);
+      }
+      Err(e) => warn!("reloading the certificate {} failed: {e:#}", self.cert_file),
+    }
+  }
+
+  /// The endpoint's configuration, with the certificate and key the files hold now, and the
+  /// certificate file's contents it was built from.
+  pub async fn server_config(&self) -> Result<(quinn::ServerConfig, Vec<u8>)> {
+    // Read here, and the TLS configuration built here, rather than with wtransport's
+    // `Identity` and `build_default_tls_config`: that one panics when the key does not match
+    // the certificate, as when a reload reads the files while a renewal replaces them.
+    let read_certificates = async {
+      let pem = tokio::fs::read(&self.cert_file).await?;
+      let chain = CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>()?;
+      anyhow::Ok((chain, pem))
+    };
+    let (certificates, certificate_pem) = read_certificates
+      .await
+      .with_context(|| format!("reading the certificate {}", self.cert_file))?;
+    let read_key = async {
+      anyhow::Ok(PrivateKeyDer::from_pem_slice(
+        &tokio::fs::read(&self.key_file).await?,
+      )?)
+    };
+    let key = read_key
+      .await
+      .with_context(|| format!("reading the private key {}", self.key_file))?;
+    let mut tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+      rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])?
+    .with_no_client_auth()
+    .with_single_cert(certificates, key)?;
+    tls_config.alpn_protocols = alpn_protocols();
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
 
     let mut transport = TransportConfig::default();
@@ -157,16 +219,20 @@ impl Cli {
     transport.max_concurrent_uni_streams(uni_stream_limit(self.max_publications)?);
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     server_config.transport_config(Arc::new(transport));
-
-    let runtime =
-      quinn::default_runtime().ok_or_else(|| anyhow::anyhow!("no async runtime for QUIC"))?;
-    Ok(quinn::Endpoint::new(
-      quinn::EndpointConfig::default(),
-      Some(server_config),
-      bind_dual_stack(self.port)?,
-      runtime,
-    )?)
+    Ok((server_config, certificate_pem))
   }
+}
+
+/// ALPN `h3` for WebTransport, then every MOQT version for raw QUIC.
+fn alpn_protocols() -> Vec<Vec<u8>> {
+  std::iter::once(WEBTRANSPORT_ALPN.to_vec())
+    .chain(
+      SUPPORTED_VERSIONS
+        .replace(' ', "")
+        .split(',')
+        .map(|version| version.as_bytes().to_vec()),
+    )
+    .collect()
 }
 
 /// Binds `[::]:port` with IPv4 mapped in, which the OS default does not guarantee.
@@ -182,6 +248,7 @@ fn bind_dual_stack(port: u16) -> Result<UdpSocket> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use wtransport::Identity;
 
   #[test]
   fn allows_two_data_streams_per_publication_and_the_control_streams() {
@@ -199,6 +266,126 @@ mod tests {
       "users.sql does not create {}",
       cli.clickhouse_user
     );
+  }
+
+  /// A directory of its own for one test's certificate files, removed when dropped.
+  struct CertificateFiles(std::path::PathBuf);
+
+  impl CertificateFiles {
+    fn new(name: &str) -> Self {
+      let dir = std::env::temp_dir().join(format!("cmcd-collector-{name}-{}", std::process::id()));
+      std::fs::create_dir_all(&dir).unwrap();
+      Self(dir)
+    }
+
+    /// Stores the certificate of `cert` and the key of `key`.
+    async fn store(&self, cert: &Identity, key: &Identity) {
+      cert
+        .certificate_chain()
+        .store_pemfile(self.0.join("cert.pem"))
+        .await
+        .unwrap();
+      key
+        .private_key()
+        .store_secret_pemfile(self.0.join("key.pem"))
+        .await
+        .unwrap();
+    }
+
+    /// A `Cli` that reads these files, on a port the OS picks.
+    fn cli(&self) -> Cli {
+      Cli::try_parse_from([
+        "cmcd-collector",
+        "--port",
+        "0",
+        "--cert-file",
+        self.0.join("cert.pem").to_str().unwrap(),
+        "--key-file",
+        self.0.join("key.pem").to_str().unwrap(),
+      ])
+      .unwrap()
+    }
+  }
+
+  impl Drop for CertificateFiles {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  fn identity() -> Identity {
+    Identity::self_signed(["localhost"]).unwrap()
+  }
+
+  #[test]
+  fn offers_webtransport_then_every_supported_moqt_version() {
+    let alpn = alpn_protocols();
+    assert_eq!(alpn[0], b"h3");
+    let versions: Vec<&[u8]> = alpn[1..].iter().map(Vec::as_slice).collect();
+    let supported: Vec<&[u8]> = SUPPORTED_VERSIONS
+      .split(',')
+      .map(|v| v.trim().as_bytes())
+      .collect();
+    assert_eq!(versions, supported);
+    assert!(!versions.is_empty());
+  }
+
+  #[tokio::test]
+  async fn builds_a_server_config_from_a_matching_pair() {
+    let files = CertificateFiles::new("match");
+    let identity = identity();
+    files.store(&identity, &identity).await;
+    let (_, certificate) = files.cli().server_config().await.unwrap();
+    assert_eq!(
+      certificate,
+      tokio::fs::read(files.0.join("cert.pem")).await.unwrap()
+    );
+  }
+
+  #[tokio::test]
+  async fn refuses_a_key_of_another_certificate_without_panicking() {
+    // As when a reload reads the files while a renewal replaces them.
+    let files = CertificateFiles::new("mismatch");
+    files.store(&identity(), &identity()).await;
+    assert!(files.cli().server_config().await.is_err());
+  }
+
+  #[tokio::test]
+  async fn reloads_a_changed_certificate_and_retries_after_a_failure() {
+    let files = CertificateFiles::new("reload");
+    let first = identity();
+    files.store(&first, &first).await;
+    let cli = files.cli();
+    let (endpoint, mut loaded) = cli.endpoint().await.unwrap();
+    let served = loaded.clone();
+
+    cli.reload_certificate(&endpoint, &mut loaded).await;
+    assert_eq!(loaded, served, "unchanged files: nothing to reload");
+
+    // Mid-renewal: the new certificate, the old key.
+    let second = identity();
+    second
+      .certificate_chain()
+      .store_pemfile(files.0.join("cert.pem"))
+      .await
+      .unwrap();
+    cli.reload_certificate(&endpoint, &mut loaded).await;
+    assert_eq!(
+      loaded, served,
+      "a pair that does not load keeps the old certificate"
+    );
+
+    second
+      .private_key()
+      .store_secret_pemfile(files.0.join("key.pem"))
+      .await
+      .unwrap();
+    cli.reload_certificate(&endpoint, &mut loaded).await;
+    assert_eq!(
+      loaded,
+      tokio::fs::read(files.0.join("cert.pem")).await.unwrap()
+    );
+    assert_ne!(loaded, served);
   }
 
   #[test]
