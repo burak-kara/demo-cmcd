@@ -62,7 +62,7 @@ export class TestPattern {
     logger.log('publisher', 'test source started');
 
     const favicon = new Image();
-    favicon.src = '/favicon.svg';
+    favicon.src = `${import.meta.env.BASE_URL}favicon.svg`;
 
     const frameDurationUs = Math.round(1_000_000 / fps);
     // AudioData copies its input, so one zeroed buffer serves every tick.

@@ -21,7 +21,12 @@
 :80 {
   root * /srv
   encode
+  # index.html names its own absolute URL (Open Graph); fill in the host the request names.
+  @page path / /index.html
+  templates @page
   file_server
+  # The Open Graph image (public/og) has no file extension to give its type.
+  header /og Content-Type image/png
   # Hashed file names: they never change.
   header /assets/* Cache-Control "public, max-age=31536000, immutable"
 }

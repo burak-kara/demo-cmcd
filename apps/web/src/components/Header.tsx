@@ -43,14 +43,18 @@ export function Header({ status }: { status: Status }) {
   return (
     <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/6 bg-neutral-950/80 px-4 backdrop-blur-sm md:px-5">
       <div className="flex items-center gap-2.5">
-        <img src="/favicon.svg" alt="MOQtail logo" className="h-5 w-5" />
+        <img
+          src={`${import.meta.env.BASE_URL}favicon.svg`}
+          alt="MOQtail logo"
+          className="h-5 w-5"
+        />
         <a
           href="https://moqtail.dev"
           target="_blank"
           rel="noreferrer"
           className="text-sm font-semibold tracking-tight transition-colors hover:text-neutral-300"
         >
-          MOQtail Player
+          MOQtail CMCD Demo
         </a>
         <span className="text-neutral-700 select-none">·</span>
         <StatusDot status={status} />
