@@ -13,17 +13,19 @@
 # limitations under the License.
 
 # Builds the collector image (apps/collector/Dockerfile), as moqtail/moqtail's relay.yml builds
-# the relay's. It pushes ghcr.io/moqtail/demo-cmcd/collector only from moqtail/demo-cmcd, and never
-# for a pull request: elsewhere it builds and checks the image, and pushes nothing.
+# the relay's. It pushes ghcr.io/moqtail/demo-cmcd/collector only from moqtail/demo-cmcd, and only
+# for main and collector@* tags: for a pull request, another branch (a manual run) or another
+# repository, it builds and checks the image, and pushes nothing.
 #
-# Tags: the branch name and sha-<commit> for a branch push; <version> and latest for a
-# collector@<version> tag.
+# Tags: main and sha-<commit> for a push to main; <version> and latest for a collector@<version>
+# tag.
 name: Collector Image
 
 on:
+  # Other branches build on their pull request.
   push:
-    branches-ignore:
-      - 'dependabot/**'
+    branches:
+      - main
     # Path filters do not apply to tags: every collector@* tag builds.
     tags:
       - 'collector@*'
@@ -53,7 +55,9 @@ concurrency:
 
 env:
   IMAGE_NAME: ghcr.io/moqtail/demo-cmcd/collector
-  PUSH: ${{ github.repository == 'moqtail/demo-cmcd' && github.event_name != 'pull_request' }}
+  PUSH: >-
+    ${{ github.repository == 'moqtail/demo-cmcd' && github.event_name != 'pull_request' &&
+    (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/collector@')) }}
 
 jobs:
   image:

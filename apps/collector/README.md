@@ -208,11 +208,11 @@ With a publisher live and one viewer connected:
 
 The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes it as `ghcr.io/moqtail/demo-cmcd/collector` (`linux/amd64`), from `moqtail/demo-cmcd` only:
 
-| Event                                 | Tags                                                     |
-| ------------------------------------- | -------------------------------------------------------- |
-| a push to a branch                    | the branch name, `sha-<commit>`                          |
-| a `collector@<version>` tag           | `<version>`, `latest`                                    |
-| a pull request, or another repository | none: it builds and checks the image, and pushes nothing |
+| Event                                                    | Tags                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| a push to `main`                                         | `main`, `sha-<commit>`                                   |
+| a `collector@<version>` tag                              | `<version>`, `latest`                                    |
+| a pull request, a manual run on another branch, any fork | none: it builds and checks the image, and pushes nothing |
 
 ## Options
 
