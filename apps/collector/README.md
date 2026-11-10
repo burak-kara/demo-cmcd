@@ -216,22 +216,25 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 
 ## Options
 
-| Option                      | Default                 | Meaning                                                             |
-| --------------------------- | ----------------------- | ------------------------------------------------------------------- |
-| `--port`                    | `4443`                  | UDP port, on all interfaces                                         |
-| `--cert-file`, `--key-file` | `cert/*.pem`            | TLS certificate and key, read again every hour (below)              |
-| `--namespace-prefix`        | `cmcd`                  | only tracks under this prefix are accepted                          |
-| `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
-| `--clickhouse-user`         | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
-| `--max-connections`         | `10000`                 | connections served at once; more are refused                        |
-| `--allowed-origin`          | none: every origin      | origin of a page that may connect over WebTransport; repeatable     |
-| `--max-publications`        | `16`                    | PUBLISH requests accepted per player connection                     |
-| `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
-| `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
+| Option                          | Default                 | Meaning                                                             |
+| ------------------------------- | ----------------------- | ------------------------------------------------------------------- |
+| `--port`                        | `4443`                  | UDP port, on all interfaces                                         |
+| `--cert-file`, `--key-file`     | `cert/*.pem`            | TLS certificate and key, read again every hour (below)              |
+| `--namespace-prefix`            | `cmcd`                  | only tracks under this prefix are accepted                          |
+| `--clickhouse-url`              | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
+| `--clickhouse-user`             | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
+| `--max-connections`             | `10000`                 | connections served at once; more are refused                        |
+| `--max-connections-per-address` | `256`                   | connections from one IP address (IPv6: its /64) served at once      |
+| `--allowed-origin`              | none: every origin      | origin of a page that may connect over WebTransport; repeatable     |
+| `--max-publications`            | `16`                    | PUBLISH requests accepted per player connection                     |
+| `--relay-url`                   | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
+| `--relay-max-publications`      | `4096`                  | CMCD tracks the relay may push at once                              |
 
 With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack.
 
 `--allowed-origin` takes an origin as browsers send it, `https://host[:port]` in lower case, without a path or the default port. With it, a WebTransport session from another origin, or without an `Origin` header, gets 403 (logged at most once per 10 s, with the count), and raw QUIC is refused in the TLS handshake: it carries no origin, and browsers cannot use it. The Relay target is not affected, as the collector dials the relay. A browser sets `Origin` and a page cannot change it, so the option keeps out pages of other sites; any other client can send any `Origin`, so it does not keep out scripts.
+
+`--max-connections-per-address` bounds what one client can hold of `--max-connections`. A connection counts once it is admitted, until it closes: over raw QUIC at the end of the handshake, which proves its address; over WebTransport at its request, after the origin check. One more gets HTTP 429 over WebTransport, or a raw-QUIC close with MOQT `INTERNAL_ERROR` and the reason `too many connections from this address` (logged at most once per 10 s, with the count). An IPv4-mapped address counts as IPv4, an IPv6 address by its /64. The default is large because a NAT, as on a conference Wi-Fi, puts many viewers behind one address. The collector must see the clients' own addresses: behind a proxy that replaces them, every client shares one limit. A connection that is not admitted within 10 s (the handshake, and the WebTransport request) is closed: the QUIC idle timeout does not end a client that only acknowledges the collector's keep-alives, and such a client would hold a slot of `--max-connections` with no limit per address.
 
 The collector reads `--cert-file` every hour. When its contents change, as after a renewal, it loads the certificate and the key again and logs `certificate … reloaded`: new connections get the new certificate, open ones keep theirs. If the new files do not load (for example, the key does not match the certificate yet), it logs a warning, keeps the old certificate, and tries again an hour later.
 
@@ -364,6 +367,8 @@ Not done yet:
 | --------------------------------- | ------------------------------------------------------------------------- |
 | `src/main.rs`                     | startup, the accept loop, WebTransport or raw QUIC by ALPN                |
 | `src/config.rs`                   | command-line options and the QUIC endpoint                                |
+| `src/admission.rs`                | which connections are served: allowed origins, the limit per address      |
+| `src/test_support.rs`             | test helpers: certificates, endpoints, raw-QUIC and WebTransport clients  |
 | `src/session.rs`                  | one player or relay connection: SETUP, PUBLISH admission, reading objects |
 | `src/relay.rs`                    | the relay subscription: connect, SETUP, SUBSCRIBE_TRACKS, retry           |
 | `src/record.rs`                   | record validation and the row each record becomes                         |

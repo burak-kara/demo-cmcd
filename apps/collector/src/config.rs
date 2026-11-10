@@ -59,6 +59,10 @@ pub struct Cli {
   /// is refused, as it has no origin. Without it, every origin and raw QUIC are accepted
   #[arg(long = "allowed-origin", value_parser = parse_origin)]
   pub allowed_origins: Vec<String>,
+  /// Connections from one IP address (an IPv6 address: its /64) served at once; more are
+  /// refused. Counted once the handshake is done. Large, for many viewers behind one NAT
+  #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u64).range(1..))]
+  pub max_connections_per_address: u64,
   /// PUBLISH requests accepted per player connection
   #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u64).range(1..=1024))]
   pub max_publications: u64,
@@ -283,6 +287,7 @@ fn bind_dual_stack(port: u16) -> Result<UdpSocket> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::test_support::{CertificateFiles, identity, raw_quic_connect};
   use wtransport::Identity;
 
   #[test]
@@ -301,55 +306,6 @@ mod tests {
       "users.sql does not create {}",
       cli.clickhouse_user
     );
-  }
-
-  /// A directory of its own for one test's certificate files, removed when dropped.
-  struct CertificateFiles(std::path::PathBuf);
-
-  impl CertificateFiles {
-    fn new(name: &str) -> Self {
-      let dir = std::env::temp_dir().join(format!("cmcd-collector-{name}-{}", std::process::id()));
-      std::fs::create_dir_all(&dir).unwrap();
-      Self(dir)
-    }
-
-    /// Stores the certificate of `cert` and the key of `key`.
-    async fn store(&self, cert: &Identity, key: &Identity) {
-      cert
-        .certificate_chain()
-        .store_pemfile(self.0.join("cert.pem"))
-        .await
-        .unwrap();
-      key
-        .private_key()
-        .store_secret_pemfile(self.0.join("key.pem"))
-        .await
-        .unwrap();
-    }
-
-    /// A `Cli` that reads these files, on a port the OS picks.
-    fn cli(&self) -> Cli {
-      Cli::try_parse_from([
-        "cmcd-collector",
-        "--port",
-        "0",
-        "--cert-file",
-        self.0.join("cert.pem").to_str().unwrap(),
-        "--key-file",
-        self.0.join("key.pem").to_str().unwrap(),
-      ])
-      .unwrap()
-    }
-  }
-
-  impl Drop for CertificateFiles {
-    fn drop(&mut self) {
-      let _ = std::fs::remove_dir_all(&self.0);
-    }
-  }
-
-  fn identity() -> Identity {
-    Identity::self_signed(["localhost"]).unwrap()
   }
 
   #[test]
@@ -418,31 +374,7 @@ mod tests {
         std::future::pending::<()>().await;
       }
     });
-    let mut roots = rustls::RootCertStore::empty();
-    roots
-      .add(CertificateDer::from(
-        identity.certificate_chain().as_slice()[0].der().to_vec(),
-      ))
-      .unwrap();
-    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-      rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    tls.alpn_protocols = alpn_protocols(true)[1..].to_vec();
-    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
-    let client = quinn::Endpoint::client((std::net::Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
-    let result = client
-      .connect_with(
-        quinn::ClientConfig::new(Arc::new(crypto)),
-        (std::net::Ipv4Addr::LOCALHOST, port).into(),
-        "localhost",
-      )
-      .unwrap()
-      .await
-      .map(drop);
+    let result = raw_quic_connect(port, identity).await.map(drop);
     serving.abort();
     result
   }

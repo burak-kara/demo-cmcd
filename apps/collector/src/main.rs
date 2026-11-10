@@ -12,19 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod admission;
 mod config;
 mod record;
 mod relay;
 mod session;
 mod sink;
+#[cfg(test)]
+mod test_support;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use moqtail::model::control::constant::SUPPORTED_VERSIONS;
+use moqtail::model::error::TerminationCode;
 use moqtail::transport::connection::TransportConnection;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -34,6 +39,7 @@ use tracing_subscriber::EnvFilter;
 use wtransport::endpoint::{IncomingSessionFuture, SessionRequest};
 use wtransport::quinn;
 
+use crate::admission::{AddressPermit, Admission};
 use crate::config::Cli;
 use crate::session::Collector;
 use crate::sink::Sink;
@@ -47,6 +53,13 @@ const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Sessions refused for their `Origin` (`--allowed-origin`).
 static FOREIGN_ORIGIN: LogThrottle = LogThrottle::new();
+
+/// Connections refused for their address's limit (`--max-connections-per-address`).
+static ADDRESS_LIMIT: LogThrottle = LogThrottle::new();
+
+/// How long a connection may take to be admitted (`Admission::timeout`). A browser sends its
+/// WebTransport request right after the handshake.
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Shortest time between two lines of one [`LogThrottle`].
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -125,11 +138,18 @@ async fn main() -> Result<()> {
     ))
   });
   let connections = Arc::new(Semaphore::new(cli.max_connections));
-  let allowed_origins: Arc<[String]> = cli.allowed_origins.clone().into();
-  let transports = if allowed_origins.is_empty() {
+  let admission = Admission::new(
+    cli.allowed_origins.clone(),
+    cli.max_connections_per_address as usize,
+    ADMISSION_TIMEOUT,
+  );
+  let transports = if cli.allowed_origins.is_empty() {
     "WebTransport https://, raw QUIC moqt://".to_string()
   } else {
-    format!("WebTransport https:// from {}", allowed_origins.join(", "))
+    format!(
+      "WebTransport https:// from {}",
+      cli.allowed_origins.join(", ")
+    )
   };
   let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
   info!(
@@ -158,9 +178,9 @@ async fn main() -> Result<()> {
           continue;
         };
         let collector = collector.clone();
-        let allowed_origins = allowed_origins.clone();
+        let admission = admission.clone();
         tokio::spawn(async move {
-          if let Err(e) = accept(incoming, collector, &allowed_origins).await {
+          if let Err(e) = accept(incoming, collector, &admission).await {
             debug!("connection failed: {e:#}");
           }
           drop(permit);
@@ -186,14 +206,27 @@ async fn main() -> Result<()> {
   Ok(())
 }
 
-/// Demultiplexes a connection by its ALPN: `h3` is WebTransport, anything else a MOQT
-/// version over raw QUIC (offered only without `--allowed-origin`, `config::alpn_protocols`).
-/// Then serves it.
+/// Admits a connection (below), within the admission timeout, then serves it.
 async fn accept(
   incoming: quinn::Incoming,
   collector: Arc<Collector>,
-  allowed_origins: &[String],
+  admission: &Arc<Admission>,
 ) -> Result<()> {
+  let timeout = admission.timeout();
+  let (connection, _permit) = tokio::time::timeout(timeout, admit(incoming, admission))
+    .await
+    .map_err(|_| anyhow::anyhow!("not admitted within {timeout:?}"))??;
+  session::serve(connection, collector).await;
+  Ok(())
+}
+
+/// Demultiplexes a connection by its ALPN: `h3` is WebTransport, anything else a MOQT
+/// version over raw QUIC (offered only without `--allowed-origin`, `config::alpn_protocols`).
+/// Once the handshake is done, admits it under its address's limit.
+async fn admit(
+  incoming: quinn::Incoming,
+  admission: &Arc<Admission>,
+) -> Result<(TransportConnection, AddressPermit)> {
   let mut connecting = incoming.accept()?;
   let protocol = connecting
     .handshake_data()
@@ -201,25 +234,39 @@ async fn accept(
     .downcast::<quinn::crypto::rustls::HandshakeData>()
     .ok()
     .and_then(|data| data.protocol);
-  let connection = match protocol.as_deref() {
+  match protocol.as_deref() {
     Some(b"h3") => {
       let request = IncomingSessionFuture::with_quic_connecting(connecting).await?;
-      accept_webtransport(request, allowed_origins).await?
+      accept_webtransport(request, admission).await
     }
-    Some(_) => TransportConnection::Quic(connecting.await?),
+    Some(_) => {
+      let connection = connecting.await?;
+      let Some(permit) = admission.admit(connection.remote_address().ip()) else {
+        refused_for_address(connection.remote_address());
+        // Draft-22 §16.11.1 has no code for overload.
+        let code = TerminationCode::InternalError.to_u32();
+        connection.close(code.into(), b"too many connections from this address");
+        anyhow::bail!("address limit reached");
+      };
+      Ok((TransportConnection::Quic(connection), permit))
+    }
     None => anyhow::bail!("no ALPN protocol negotiated"),
-  };
-  session::serve(connection, collector).await;
-  Ok(())
+  }
 }
 
-/// Refuses a page of an origin not allowed (403), then picks the MOQT version from the
-/// client's `wt-available-protocols` header.
+fn refused_for_address(remote: SocketAddr) {
+  if let Some(count) = ADDRESS_LIMIT.hit() {
+    warn!(%remote, count, "connection limit per address reached, refusing");
+  }
+}
+
+/// Refuses a page of an origin not allowed (403), then a connection over its address's limit
+/// (429), then picks the MOQT version from the client's `wt-available-protocols` header.
 async fn accept_webtransport(
   request: SessionRequest,
-  allowed_origins: &[String],
-) -> Result<TransportConnection> {
-  if !origin_allowed(allowed_origins, request.origin()) {
+  admission: &Arc<Admission>,
+) -> Result<(TransportConnection, AddressPermit)> {
+  if !admission.origin_allowed(request.origin()) {
     let origin = request.origin().unwrap_or("(none)").to_string();
     if let Some(count) = FOREIGN_ORIGIN.hit() {
       warn!(
@@ -232,6 +279,11 @@ async fn accept_webtransport(
     request.forbidden().await;
     anyhow::bail!("origin {origin} not allowed");
   }
+  let Some(permit) = admission.admit(request.remote_address().ip()) else {
+    refused_for_address(request.remote_address());
+    request.too_many_requests().await;
+    anyhow::bail!("address limit reached");
+  };
   let offered: Vec<String> = request
     .headers()
     .get("wt-available-protocols")
@@ -242,15 +294,8 @@ async fn accept_webtransport(
     anyhow::bail!("no supported MOQT version offered: {offered:?}");
   };
   let headers = HashMap::from([("wt-protocol".to_string(), format!("\"{version}\""))]);
-  Ok(TransportConnection::WebTransport(
-    request.accept_with_headers(headers).await?,
-  ))
-}
-
-/// Every origin is allowed when none is listed; else only a listed one, and a request without
-/// `Origin` (not from a browser) is refused.
-fn origin_allowed(allowed: &[String], origin: Option<&str>) -> bool {
-  allowed.is_empty() || origin.is_some_and(|origin| allowed.iter().any(|a| a == origin))
+  let connection = request.accept_with_headers(headers).await?;
+  Ok((TransportConnection::WebTransport(connection), permit))
 }
 
 /// The first supported version the client offers. Offered protocols are quoted strings.
@@ -278,24 +323,11 @@ mod tests {
     assert_eq!(throttle.hit_at(start + LOG_INTERVAL * 5), Some(1));
   }
 
-  #[test]
-  fn allows_every_origin_unless_some_are_listed() {
-    assert!(origin_allowed(&[], None));
-    assert!(origin_allowed(&[], Some("https://other.example")));
-    let allowed = ["https://cmcd.example".to_string()];
-    assert!(origin_allowed(&allowed, Some("https://cmcd.example")));
-    assert!(!origin_allowed(&allowed, Some("https://other.example")));
-    assert!(!origin_allowed(
-      &allowed,
-      Some("https://cmcd.example.other.example")
-    ));
-    assert!(!origin_allowed(&allowed, None));
-  }
-
   /// Opens a WebTransport session with `origin` (none when `None`) to a server that runs
   /// [`accept_webtransport`] with `allowed`. Returns whether the client got the session.
   async fn session_with_origin(allowed: &[&str], origin: Option<&str>) -> bool {
-    use wtransport::{ClientConfig, Endpoint, Identity, ServerConfig, endpoint::ConnectOptions};
+    use crate::test_support::webtransport_connect;
+    use wtransport::{Endpoint, Identity, ServerConfig};
 
     let identity = Identity::self_signed(["localhost"]).unwrap();
     let hash = identity.certificate_chain().as_slice()[0].hash();
@@ -307,29 +339,20 @@ mod tests {
     )
     .unwrap();
     let port = server.local_addr().unwrap().port();
-    let allowed: Vec<String> = allowed.iter().map(|a| a.to_string()).collect();
+    let admission = Admission::new(
+      allowed.iter().map(|a| a.to_string()).collect(),
+      1,
+      ADMISSION_TIMEOUT,
+    );
     let serving = tokio::spawn(async move {
       let request = server.accept().await.await.unwrap();
       // Keeps an accepted session open until the client has seen it.
-      let connection = accept_webtransport(request, &allowed).await;
+      let connection = accept_webtransport(request, &admission).await;
       tokio::time::sleep(Duration::from_millis(200)).await;
       connection.is_ok()
     });
 
-    let version = SUPPORTED_VERSIONS.split(',').next().unwrap().trim();
-    let mut options = ConnectOptions::builder(format!("https://localhost:{port}/"))
-      .add_header("wt-available-protocols", format!("\"{version}\""));
-    if let Some(origin) = origin {
-      options = options.add_header("origin", origin);
-    }
-    let client = Endpoint::client(
-      ClientConfig::builder()
-        .with_bind_default()
-        .with_server_certificate_hashes([hash])
-        .build(),
-    )
-    .unwrap();
-    let connected = client.connect(options.build()).await;
+    let connected = webtransport_connect(port, &hash, origin).await;
     let served = serving.await.unwrap();
     assert_eq!(
       connected.is_ok(),
@@ -347,6 +370,133 @@ mod tests {
     assert!(!session_with_origin(&allowed, None).await);
     assert!(session_with_origin(&[], Some("https://other.example")).await);
     assert!(session_with_origin(&[], None).await);
+  }
+
+  /// Whether `connection` stays open for a moment, or else the application code it was closed
+  /// with.
+  async fn stays_open(connection: &quinn::Connection) -> Result<(), Option<quinn::VarInt>> {
+    match tokio::time::timeout(Duration::from_millis(300), connection.closed()).await {
+      Err(_) => Ok(()),
+      Ok(quinn::ConnectionError::ApplicationClosed(close)) => Err(Some(close.error_code)),
+      Ok(_) => Err(None),
+    }
+  }
+
+  #[tokio::test]
+  async fn serves_at_most_the_limit_per_address_once_handshaken() {
+    use crate::test_support::{CertificateFiles, identity, raw_quic_connect};
+
+    let files = CertificateFiles::new("per-address");
+    let identity = identity();
+    files.store(&identity, &identity).await;
+    let cli = files.cli_with(&["--max-connections-per-address", "2"]);
+    let (endpoint, _) = cli.endpoint().await.unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let (sink, _rows) = Sink::new(8);
+    let collector = Arc::new(Collector {
+      prefix: cli.namespace_prefix.clone(),
+      max_publications: 16,
+      sink,
+    });
+    let admission = Admission::new(
+      vec![],
+      cli.max_connections_per_address as usize,
+      ADMISSION_TIMEOUT,
+    );
+    let serving = tokio::spawn(async move {
+      while let Some(incoming) = endpoint.accept().await {
+        let (collector, admission) = (collector.clone(), admission.clone());
+        tokio::spawn(async move { accept(incoming, collector, &admission).await });
+      }
+    });
+
+    let first = raw_quic_connect(port, &identity).await.unwrap();
+    let second = raw_quic_connect(port, &identity).await.unwrap();
+    let third = raw_quic_connect(port, &identity).await.unwrap();
+    assert_eq!(stays_open(&first).await, Ok(()));
+    assert_eq!(stays_open(&second).await, Ok(()));
+    let internal_error = TerminationCode::InternalError.to_u32().into();
+    assert_eq!(stays_open(&third).await, Err(Some(internal_error)));
+
+    // A closed connection gives its share back.
+    first.close(0u32.into(), b"done");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let fourth = raw_quic_connect(port, &identity).await.unwrap();
+    assert_eq!(stays_open(&fourth).await, Ok(()));
+    assert_eq!(stays_open(&second).await, Ok(()));
+    serving.abort();
+  }
+
+  #[tokio::test]
+  async fn answers_429_to_a_webtransport_session_over_the_limit() {
+    use crate::test_support::{CertificateFiles, identity, webtransport_connect};
+    use wtransport::error::ConnectingError;
+
+    let files = CertificateFiles::new("per-address-wt");
+    let identity = identity();
+    files.store(&identity, &identity).await;
+    let hash = identity.certificate_chain().as_slice()[0].hash();
+    let cli = files.cli_with(&["--max-connections-per-address", "1"]);
+    let (endpoint, _) = cli.endpoint().await.unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let (sink, _rows) = Sink::new(8);
+    let collector = Arc::new(Collector {
+      prefix: cli.namespace_prefix.clone(),
+      max_publications: 16,
+      sink,
+    });
+    let admission = Admission::new(vec![], 1, ADMISSION_TIMEOUT);
+    let serving = tokio::spawn(async move {
+      while let Some(incoming) = endpoint.accept().await {
+        let (collector, admission) = (collector.clone(), admission.clone());
+        tokio::spawn(async move { accept(incoming, collector, &admission).await });
+      }
+    });
+
+    let _first = webtransport_connect(port, &hash, None).await.unwrap();
+    let second = webtransport_connect(port, &hash, None).await;
+    assert!(
+      matches!(second, Err(ConnectingError::SessionRejected)),
+      "{second:?}"
+    );
+    serving.abort();
+  }
+
+  #[tokio::test]
+  async fn closes_a_connection_that_sends_no_webtransport_request() {
+    use crate::test_support::{CertificateFiles, identity, quic_connect};
+
+    let files = CertificateFiles::new("stalled");
+    let identity = identity();
+    files.store(&identity, &identity).await;
+    let cli = files.cli();
+    let (endpoint, _) = cli.endpoint().await.unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let (sink, _rows) = Sink::new(8);
+    let collector = Arc::new(Collector {
+      prefix: cli.namespace_prefix.clone(),
+      max_publications: 16,
+      sink,
+    });
+    let admission = Admission::new(vec![], 4, Duration::from_millis(300));
+    let accepted = tokio::spawn(async move {
+      let incoming = endpoint.accept().await.unwrap();
+      accept(incoming, collector, &admission).await
+    });
+
+    // The handshake completes; then the client only acknowledges the keep-alives.
+    let stalled = quic_connect(port, &identity, vec![b"h3".to_vec()])
+      .await
+      .unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), accepted)
+      .await
+      .expect("the collector gives up on the request")
+      .unwrap()
+      .unwrap_err();
+    assert!(error.to_string().contains("not admitted within"), "{error}");
+    tokio::time::timeout(Duration::from_secs(5), stalled.closed())
+      .await
+      .expect("the collector closes the connection");
   }
 
   #[test]
