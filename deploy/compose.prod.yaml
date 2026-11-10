@@ -21,7 +21,7 @@
 #     -f deploy/compose.prod.yaml up -d --build
 #
 # Public ports: TCP 80 (ACME) and 443 (the page, Grafana at /grafana/), UDP 443 (the collector).
-# ClickHouse has no public port.
+# ClickHouse has no public port: its native port binds to the host's loopback, for an SSH tunnel.
 
 name: demo-cmcd-prod
 
@@ -69,6 +69,10 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:?set CMCD_CLICKHOUSE_PASSWORD}
       CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:?set CMCD_GRAFANA_PASSWORD}
+    # The native port, on the host's loopback only: clickhouse-client reaches it through an SSH
+    # tunnel to the host (docs/DEPLOY.md, Access). It is not a public port.
+    ports:
+      - 127.0.0.1:9000:9000
     volumes:
       - clickhouse:/var/lib/clickhouse
       - ./clickhouse:/cmcd:ro

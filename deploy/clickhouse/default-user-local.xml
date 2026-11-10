@@ -15,8 +15,8 @@
 -->
 <!--
   Production only (compose.prod.yaml): the admin user `default` logs in from inside the container
-  only (`docker compose exec clickhouse clickhouse-client`), not through Caddy's public HTTPS
-  port. The image's entrypoint allows it from every network (users.d/default-user.xml); this file
+  only (`docker compose exec clickhouse clickhouse-client`), not through the loopback port that
+  the SSH tunnel reaches: those connections come from the Docker network's gateway. The image's entrypoint allows it from every network (users.d/default-user.xml); this file
   is read after that one and replaces the list.
 -->
 <clickhouse>
