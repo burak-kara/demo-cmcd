@@ -74,7 +74,12 @@ At first start:
    cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https:// from https://<CMCD_HOST>), namespace prefix /cmcd, storing in http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev
    ```
 
-See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
+Every `docker compose` command for this stack needs `--env-file deploy/.env.production`:
+without it, Compose stops on the file's required variables. See the logs with:
+
+```bash
+docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml logs <service>
+```
 
 ## Certificates
 
@@ -115,7 +120,7 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
   network's gateway, and `default` is refused there:
 
   ```bash
-  docker compose -f deploy/compose.prod.yaml exec clickhouse sh -c 'clickhouse-client --password "$CLICKHOUSE_PASSWORD"'
+  docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec clickhouse sh -c 'clickhouse-client --password "$CLICKHOUSE_PASSWORD"'
   ```
 
 - The collector accepts CMCD from any client: it checks no token yet.
@@ -129,7 +134,7 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
    count grows for both `collector` and `relay`:
 
    ```bash
-   docker compose -f deploy/compose.prod.yaml exec clickhouse sh -c \
+   docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec clickhouse sh -c \
      'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "SELECT target, uniqExact(sid) AS sessions, count() AS records FROM cmcd.records GROUP BY target"'
    ```
 
@@ -152,9 +157,12 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
   needs `docker compose … restart grafana`.
 - ClickHouse users: the `CREATE` statements in `users.sql` are `IF NOT EXISTS`, a `GRANT` only
   adds privileges, and an `ALTER` sets the limits of Grafana's profile. To apply a changed
-  `users.sql` to an existing volume, run
-  `docker compose -f deploy/compose.prod.yaml exec clickhouse /cmcd/create-users.sh`. It does not
-  change a password: use `ALTER USER` for that.
+  `users.sql` to an existing volume, run the command below. It does not change a password: use
+  `ALTER USER` for that.
+
+  ```bash
+  docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec clickhouse /cmcd/create-users.sh
+  ```
 
 - Host name: point the new name's DNS record to the host, change `CMCD_HOST` in
   `deploy/.env.production` (`init-env.sh` never overwrites the file), and run the `up -d` command
