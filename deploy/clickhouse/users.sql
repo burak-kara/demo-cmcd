@@ -28,8 +28,19 @@ GRANT CREATE DATABASE, CREATE TABLE, ALTER ADD COLUMN, INSERT ON cmcd.* TO cmcd_
 -- Grafana reads. The ClickHouse plugin sets max_execution_time on each query (4.22.1: its query
 -- timeout, 60 s by default, plus 4), so readonly = 1 leaves that one setting changeable, up to
 -- its MAX.
-CREATE SETTINGS PROFILE IF NOT EXISTS cmcd_grafana
-  SETTINGS readonly = 1, max_execution_time = 60 MAX 120 CHANGEABLE_IN_READONLY, max_memory_usage = 2000000000;
+--
+-- Anonymous viewers can send any query through Grafana, all as this user, so
+-- max_memory_usage_for_user caps their queries together: they fail at that cap, before the
+-- server's own limit (90% of RAM), where cmcd_writer's inserts would fail too. 6 GB is half of
+-- the 12 GB VM (docs/DEPLOY.md); one viewer of 30 days of 10 M rows used 3.3 GB. Not
+-- max_concurrent_queries_for_user: one viewer sends 21 queries at once.
+--
+-- The ALTER sets the profile on a server that has it already. Not CREATE OR REPLACE: that makes
+-- a new profile, and cmcd_grafana keeps no profile at all (readonly = 0).
+CREATE SETTINGS PROFILE IF NOT EXISTS cmcd_grafana;
+ALTER SETTINGS PROFILE cmcd_grafana
+  SETTINGS readonly = 1, max_execution_time = 60 MAX 120 CHANGEABLE_IN_READONLY, max_memory_usage = 2000000000,
+    max_memory_usage_for_user = 6000000000;
 CREATE USER IF NOT EXISTS cmcd_grafana IDENTIFIED WITH sha256_password BY {grafana_password:String}
   SETTINGS PROFILE cmcd_grafana;
 GRANT SELECT ON cmcd.* TO cmcd_grafana;

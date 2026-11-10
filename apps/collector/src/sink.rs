@@ -348,8 +348,8 @@ mod tests {
   }
 
   /// Grafana's user reads, and sets `max_execution_time` up to its profile's MAX: the ClickHouse
-  /// plugin sends its query timeout plus 4 s (64 by default). It changes nothing. The writer
-  /// cannot read.
+  /// plugin sends its query timeout plus 4 s (64 by default). It changes nothing, and its queries
+  /// together have a memory cap (`users.sql`, anonymous viewers). The writer cannot read.
   #[tokio::test]
   #[ignore = "needs a ClickHouse server"]
   async fn limits_each_user_to_its_task() {
@@ -368,6 +368,12 @@ mod tests {
       .fetch_one::<u64>()
       .await
       .unwrap();
+    let user_memory = grafana
+      .query("SELECT getSetting('max_memory_usage_for_user')")
+      .fetch_one::<u64>()
+      .await
+      .unwrap();
+    assert_eq!(user_memory, 6_000_000_000);
     refused(
       grafana
         .query("SELECT 1")

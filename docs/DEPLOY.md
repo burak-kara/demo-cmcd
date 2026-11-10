@@ -89,6 +89,10 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
 - Grafana: anyone can view the dashboard. `admin` (password `CMCD_GRAFANA_ADMIN_PASSWORD`) can
   sign in, but cannot change the dashboard: it is provisioned read-only, so change
   `deploy/grafana/dashboards/cmcd.json` instead.
+  A viewer can also send any SQL query to the datasource (`/grafana/api/ds/query`), as the
+  read-only `cmcd_grafana`: it reads the `cmcd` database only, and its queries together have a
+  memory cap (`users.sql`): they fail at that cap, before the server's memory limit, where
+  the collector's inserts would fail too.
 - ClickHouse has no public port. Its native port binds to the host's loopback
   (`127.0.0.1:9000`), so `clickhouse-client` on your computer reaches it through an SSH tunnel to
   the host:
@@ -137,10 +141,11 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
   the certificate and Grafana's state stay in their volumes.
 - Dashboard: Grafana reads a changed `cmcd.json` without a restart. A changed datasource file
   needs `docker compose … restart grafana`.
-- ClickHouse users: the `CREATE` statements in `users.sql` are `IF NOT EXISTS`, and a `GRANT`
-  only adds privileges. To add new grants to an existing volume, run
+- ClickHouse users: the `CREATE` statements in `users.sql` are `IF NOT EXISTS`, a `GRANT` only
+  adds privileges, and an `ALTER` sets the limits of Grafana's profile. To apply a changed
+  `users.sql` to an existing volume, run
   `docker compose -f deploy/compose.prod.yaml exec clickhouse /cmcd/create-users.sh`. It does not
-  change a password or a profile limit: use `ALTER USER` or `ALTER SETTINGS PROFILE` for those.
+  change a password: use `ALTER USER` for that.
 
 - Host name: point the new name's DNS record to the host, change `CMCD_HOST` in
   `deploy/.env.production` (`init-env.sh` never overwrites the file), and run the `up -d` command
