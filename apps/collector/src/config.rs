@@ -53,6 +53,12 @@ pub struct Cli {
   /// Connections served at once; more are refused
   #[arg(long, default_value_t = 10_000)]
   pub max_connections: usize,
+  /// Origin of a page that may connect over WebTransport, as browsers send it
+  /// (`https://cmcd.example`); repeat it for more. A page cannot change the `Origin` its browser
+  /// sends, but other clients can, so this keeps out other sites, not scripts. With it, raw QUIC
+  /// is refused, as it has no origin. Without it, every origin and raw QUIC are accepted
+  #[arg(long = "allowed-origin", value_parser = parse_origin)]
+  pub allowed_origins: Vec<String>,
   /// PUBLISH requests accepted per player connection
   #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u64).range(1..=1024))]
   pub max_publications: u64,
@@ -119,6 +125,32 @@ pub(crate) fn parse_relay_url(value: &str) -> Result<RelayUrl, String> {
     port,
     path: path.to_string(),
   })
+}
+
+/// An origin as browsers serialize it in the `Origin` header: `http(s)://host[:port]`, in lower
+/// case, without a path and without the scheme's default port. Anything else would match no
+/// browser's `Origin`, and the collector would refuse every page.
+fn parse_origin(value: &str) -> Result<String, String> {
+  let (authority, default_port) = if let Some(rest) = value.strip_prefix("https://") {
+    (rest, ":443")
+  } else if let Some(rest) = value.strip_prefix("http://") {
+    (rest, ":80")
+  } else {
+    return Err("must start with https:// or http://".to_string());
+  };
+  if authority.is_empty() || authority.starts_with(':') {
+    return Err("must name a host".to_string());
+  }
+  if authority.contains(['/', '?', '#']) {
+    return Err("must have no path, e.g. https://cmcd.example".to_string());
+  }
+  if authority.ends_with(default_port) {
+    return Err(format!("must not name the default port {default_port}"));
+  }
+  if value != value.to_ascii_lowercase() {
+    return Err("must be lower case, as browsers send it".to_string());
+  }
+  Ok(value.to_string())
 }
 
 /// A namespace prefix must name at least one field: an empty one (`""`, `"/"`) would
@@ -208,7 +240,7 @@ impl Cli {
     .with_protocol_versions(&[&rustls::version::TLS13])?
     .with_no_client_auth()
     .with_single_cert(certificates, key)?;
-    tls_config.alpn_protocols = alpn_protocols();
+    tls_config.alpn_protocols = alpn_protocols(self.allowed_origins.is_empty());
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
 
     let mut transport = TransportConfig::default();
@@ -223,16 +255,19 @@ impl Cli {
   }
 }
 
-/// ALPN `h3` for WebTransport, then every MOQT version for raw QUIC.
-fn alpn_protocols() -> Vec<Vec<u8>> {
-  std::iter::once(WEBTRANSPORT_ALPN.to_vec())
-    .chain(
+/// ALPN `h3` for WebTransport, then, with `raw_quic`, every MOQT version for raw QUIC. Without
+/// them, a raw-QUIC client fails the TLS handshake (`no_application_protocol`).
+fn alpn_protocols(raw_quic: bool) -> Vec<Vec<u8>> {
+  let mut protocols = vec![WEBTRANSPORT_ALPN.to_vec()];
+  if raw_quic {
+    protocols.extend(
       SUPPORTED_VERSIONS
         .replace(' ', "")
         .split(',')
         .map(|version| version.as_bytes().to_vec()),
-    )
-    .collect()
+    );
+  }
+  protocols
 }
 
 /// Binds `[::]:port` with IPv4 mapped in, which the OS default does not guarantee.
@@ -319,7 +354,7 @@ mod tests {
 
   #[test]
   fn offers_webtransport_then_every_supported_moqt_version() {
-    let alpn = alpn_protocols();
+    let alpn = alpn_protocols(true);
     assert_eq!(alpn[0], b"h3");
     let versions: Vec<&[u8]> = alpn[1..].iter().map(Vec::as_slice).collect();
     let supported: Vec<&[u8]> = SUPPORTED_VERSIONS
@@ -328,6 +363,112 @@ mod tests {
       .collect();
     assert_eq!(versions, supported);
     assert!(!versions.is_empty());
+    assert_eq!(alpn_protocols(false), [b"h3".to_vec()]);
+  }
+
+  #[test]
+  fn takes_origins_as_browsers_send_them() {
+    let cli = Cli::try_parse_from([
+      "cmcd-collector",
+      "--allowed-origin",
+      "https://cmcd.example",
+      "--allowed-origin",
+      "http://localhost:5173",
+    ])
+    .unwrap();
+    assert_eq!(
+      cli.allowed_origins,
+      ["https://cmcd.example", "http://localhost:5173"]
+    );
+    assert!(
+      Cli::try_parse_from(["cmcd-collector"])
+        .unwrap()
+        .allowed_origins
+        .is_empty()
+    );
+    for origin in [
+      "cmcd.example",
+      "https://",
+      "https://:8443",
+      "https://cmcd.example/",
+      "https://cmcd.example/page",
+      "https://cmcd.example?x",
+      "https://cmcd.example:443",
+      "http://cmcd.example:80",
+      "https://CMCD.example",
+      "wss://cmcd.example",
+    ] {
+      assert!(parse_origin(origin).is_err(), "{origin:?} must be rejected");
+    }
+    assert!(parse_origin("https://cmcd.example:8443").is_ok());
+  }
+
+  /// A raw-QUIC handshake (ALPN: the MOQT versions) with an endpoint of `cli`, which serves
+  /// `identity`'s certificate.
+  async fn raw_quic_handshake(
+    cli: &Cli,
+    identity: &Identity,
+  ) -> Result<(), quinn::ConnectionError> {
+    let (server, _) = cli.endpoint().await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let serving = tokio::spawn(async move {
+      // Holds the connection open until the client is done.
+      if let Some(Ok(connecting)) = server.accept().await.map(|incoming| incoming.accept()) {
+        let _connection = connecting.await;
+        std::future::pending::<()>().await;
+      }
+    });
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+      .add(CertificateDer::from(
+        identity.certificate_chain().as_slice()[0].der().to_vec(),
+      ))
+      .unwrap();
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+      rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tls.alpn_protocols = alpn_protocols(true)[1..].to_vec();
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let client = quinn::Endpoint::client((std::net::Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
+    let result = client
+      .connect_with(
+        quinn::ClientConfig::new(Arc::new(crypto)),
+        (std::net::Ipv4Addr::LOCALHOST, port).into(),
+        "localhost",
+      )
+      .unwrap()
+      .await
+      .map(drop);
+    serving.abort();
+    result
+  }
+
+  #[tokio::test]
+  async fn refuses_raw_quic_only_with_allowed_origins() {
+    let files = CertificateFiles::new("raw-quic");
+    let identity = identity();
+    files.store(&identity, &identity).await;
+    let open = files.cli();
+    raw_quic_handshake(&open, &identity).await.unwrap();
+
+    let mut restricted = files.cli();
+    restricted.allowed_origins = vec!["https://localhost".to_string()];
+    let refused = raw_quic_handshake(&restricted, &identity)
+      .await
+      .unwrap_err();
+    // TLS alert 120, no_application_protocol: the MOQT versions are not offered.
+    assert!(
+      matches!(
+        &refused,
+        quinn::ConnectionError::ConnectionClosed(close)
+          if close.error_code == quinn::TransportErrorCode::crypto(120)
+      ),
+      "{refused:?}"
+    );
   }
 
   #[tokio::test]

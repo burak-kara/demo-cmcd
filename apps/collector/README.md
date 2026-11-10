@@ -224,11 +224,14 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--clickhouse-url`          | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
 | `--clickhouse-user`         | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
 | `--max-connections`         | `10000`                 | connections served at once; more are refused                        |
+| `--allowed-origin`          | none: every origin      | origin of a page that may connect over WebTransport; repeatable     |
 | `--max-publications`        | `16`                    | PUBLISH requests accepted per player connection                     |
 | `--relay-url`               | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`  | `4096`                  | CMCD tracks the relay may push at once                              |
 
 With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack.
+
+`--allowed-origin` takes an origin as browsers send it, `https://host[:port]` in lower case, without a path or the default port. With it, a WebTransport session from another origin, or without an `Origin` header, gets 403 (logged at most once per 10 s, with the count), and raw QUIC is refused in the TLS handshake: it carries no origin, and browsers cannot use it. The Relay target is not affected, as the collector dials the relay. A browser sets `Origin` and a page cannot change it, so the option keeps out pages of other sites; any other client can send any `Origin`, so it does not keep out scripts.
 
 The collector reads `--cert-file` every hour. When its contents change, as after a renewal, it loads the certificate and the key again and logs `certificate … reloaded`: new connections get the new certificate, open ones keep theirs. If the new files do not load (for example, the key does not match the certificate yet), it logs a warning, keeps the old certificate, and tries again an hour later.
 

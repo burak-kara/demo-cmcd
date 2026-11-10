@@ -45,6 +45,9 @@ const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Let's Encrypt renews 30 days before expiry, so an hour is ample.
 const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
+/// Sessions refused for their `Origin` (`--allowed-origin`).
+static FOREIGN_ORIGIN: LogThrottle = LogThrottle::new();
+
 /// Shortest time between two lines of one [`LogThrottle`].
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -122,9 +125,15 @@ async fn main() -> Result<()> {
     ))
   });
   let connections = Arc::new(Semaphore::new(cli.max_connections));
+  let allowed_origins: Arc<[String]> = cli.allowed_origins.clone().into();
+  let transports = if allowed_origins.is_empty() {
+    "WebTransport https://, raw QUIC moqt://".to_string()
+  } else {
+    format!("WebTransport https:// from {}", allowed_origins.join(", "))
+  };
   let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
   info!(
-    "{} listening on UDP port {} (WebTransport https://, raw QUIC moqt://), namespace prefix {}, storing in {}{}",
+    "{} listening on UDP port {} ({transports}), namespace prefix {}, storing in {}{}",
     env!("CMCD_COLLECTOR_VERSION"),
     cli.port,
     cli.namespace_prefix.to_utf8_path(),
@@ -149,8 +158,9 @@ async fn main() -> Result<()> {
           continue;
         };
         let collector = collector.clone();
+        let allowed_origins = allowed_origins.clone();
         tokio::spawn(async move {
-          if let Err(e) = accept(incoming, collector).await {
+          if let Err(e) = accept(incoming, collector, &allowed_origins).await {
             debug!("connection failed: {e:#}");
           }
           drop(permit);
@@ -177,8 +187,13 @@ async fn main() -> Result<()> {
 }
 
 /// Demultiplexes a connection by its ALPN: `h3` is WebTransport, anything else a MOQT
-/// version over raw QUIC. Then serves it.
-async fn accept(incoming: quinn::Incoming, collector: Arc<Collector>) -> Result<()> {
+/// version over raw QUIC (offered only without `--allowed-origin`, `config::alpn_protocols`).
+/// Then serves it.
+async fn accept(
+  incoming: quinn::Incoming,
+  collector: Arc<Collector>,
+  allowed_origins: &[String],
+) -> Result<()> {
   let mut connecting = incoming.accept()?;
   let protocol = connecting
     .handshake_data()
@@ -189,7 +204,7 @@ async fn accept(incoming: quinn::Incoming, collector: Arc<Collector>) -> Result<
   let connection = match protocol.as_deref() {
     Some(b"h3") => {
       let request = IncomingSessionFuture::with_quic_connecting(connecting).await?;
-      accept_webtransport(request).await?
+      accept_webtransport(request, allowed_origins).await?
     }
     Some(_) => TransportConnection::Quic(connecting.await?),
     None => anyhow::bail!("no ALPN protocol negotiated"),
@@ -198,8 +213,25 @@ async fn accept(incoming: quinn::Incoming, collector: Arc<Collector>) -> Result<
   Ok(())
 }
 
-/// Picks the MOQT version from the client's `wt-available-protocols` header.
-async fn accept_webtransport(request: SessionRequest) -> Result<TransportConnection> {
+/// Refuses a page of an origin not allowed (403), then picks the MOQT version from the
+/// client's `wt-available-protocols` header.
+async fn accept_webtransport(
+  request: SessionRequest,
+  allowed_origins: &[String],
+) -> Result<TransportConnection> {
+  if !origin_allowed(allowed_origins, request.origin()) {
+    let origin = request.origin().unwrap_or("(none)").to_string();
+    if let Some(count) = FOREIGN_ORIGIN.hit() {
+      warn!(
+        origin,
+        remote = %request.remote_address(),
+        count,
+        "WebTransport session from an origin not allowed, refused"
+      );
+    }
+    request.forbidden().await;
+    anyhow::bail!("origin {origin} not allowed");
+  }
   let offered: Vec<String> = request
     .headers()
     .get("wt-available-protocols")
@@ -213,6 +245,12 @@ async fn accept_webtransport(request: SessionRequest) -> Result<TransportConnect
   Ok(TransportConnection::WebTransport(
     request.accept_with_headers(headers).await?,
   ))
+}
+
+/// Every origin is allowed when none is listed; else only a listed one, and a request without
+/// `Origin` (not from a browser) is refused.
+fn origin_allowed(allowed: &[String], origin: Option<&str>) -> bool {
+  allowed.is_empty() || origin.is_some_and(|origin| allowed.iter().any(|a| a == origin))
 }
 
 /// The first supported version the client offers. Offered protocols are quoted strings.
@@ -238,6 +276,77 @@ mod tests {
     assert_eq!(throttle.hit_at(start + LOG_INTERVAL), Some(6));
     // A later incident is logged at once, however many came before.
     assert_eq!(throttle.hit_at(start + LOG_INTERVAL * 5), Some(1));
+  }
+
+  #[test]
+  fn allows_every_origin_unless_some_are_listed() {
+    assert!(origin_allowed(&[], None));
+    assert!(origin_allowed(&[], Some("https://other.example")));
+    let allowed = ["https://cmcd.example".to_string()];
+    assert!(origin_allowed(&allowed, Some("https://cmcd.example")));
+    assert!(!origin_allowed(&allowed, Some("https://other.example")));
+    assert!(!origin_allowed(
+      &allowed,
+      Some("https://cmcd.example.other.example")
+    ));
+    assert!(!origin_allowed(&allowed, None));
+  }
+
+  /// Opens a WebTransport session with `origin` (none when `None`) to a server that runs
+  /// [`accept_webtransport`] with `allowed`. Returns whether the client got the session.
+  async fn session_with_origin(allowed: &[&str], origin: Option<&str>) -> bool {
+    use wtransport::{ClientConfig, Endpoint, Identity, ServerConfig, endpoint::ConnectOptions};
+
+    let identity = Identity::self_signed(["localhost"]).unwrap();
+    let hash = identity.certificate_chain().as_slice()[0].hash();
+    let server = Endpoint::server(
+      ServerConfig::builder()
+        .with_bind_default(0)
+        .with_identity(identity)
+        .build(),
+    )
+    .unwrap();
+    let port = server.local_addr().unwrap().port();
+    let allowed: Vec<String> = allowed.iter().map(|a| a.to_string()).collect();
+    let serving = tokio::spawn(async move {
+      let request = server.accept().await.await.unwrap();
+      // Keeps an accepted session open until the client has seen it.
+      let connection = accept_webtransport(request, &allowed).await;
+      tokio::time::sleep(Duration::from_millis(200)).await;
+      connection.is_ok()
+    });
+
+    let version = SUPPORTED_VERSIONS.split(',').next().unwrap().trim();
+    let mut options = ConnectOptions::builder(format!("https://localhost:{port}/"))
+      .add_header("wt-available-protocols", format!("\"{version}\""));
+    if let Some(origin) = origin {
+      options = options.add_header("origin", origin);
+    }
+    let client = Endpoint::client(
+      ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([hash])
+        .build(),
+    )
+    .unwrap();
+    let connected = client.connect(options.build()).await;
+    let served = serving.await.unwrap();
+    assert_eq!(
+      connected.is_ok(),
+      served,
+      "client and server disagree: {connected:?}"
+    );
+    served
+  }
+
+  #[tokio::test]
+  async fn refuses_a_session_from_an_origin_not_allowed() {
+    let allowed = ["https://cmcd.example"];
+    assert!(session_with_origin(&allowed, Some("https://cmcd.example")).await);
+    assert!(!session_with_origin(&allowed, Some("https://other.example")).await);
+    assert!(!session_with_origin(&allowed, None).await);
+    assert!(session_with_origin(&[], Some("https://other.example")).await);
+    assert!(session_with_origin(&[], None).await);
   }
 
   #[test]

@@ -71,7 +71,7 @@ At first start:
    `cmcd` database and table, and subscribes to the relay. It logs:
 
    ```text
-   cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev
+   cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https:// from https://<CMCD_HOST>), namespace prefix /cmcd, storing in http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev
    ```
 
 See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.

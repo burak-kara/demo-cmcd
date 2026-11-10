@@ -138,6 +138,9 @@ services:
       - http://clickhouse:8123
       - --relay-url
       - ${CMCD_RELAY_URL:-moqt://relay.moqtail.dev}
+      # Only the page this stack serves; raw QUIC is refused (apps/collector/README.md, Options).
+      - --allowed-origin
+      - https://${CMCD_HOST}
     # Players connect to moqt://<CMCD_HOST>, port 443 by default (the page's default).
     ports:
       - 443:4443/udp
