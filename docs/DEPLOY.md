@@ -20,8 +20,12 @@ and its relay field at `moqt://relay.moqtail.dev`; both stay editable.
 ## Requirements
 
 - A Linux host with Docker Compose and about 4 GB of memory for ClickHouse, for example an Oracle
-  Cloud Always Free Ampere VM (arm64; the images build for the host's architecture).
-- A DNS A (and AAAA) record from the host name to the host.
+  Cloud Always Free Ampere VM (`VM.Standard.A1.Flex`, arm64; the images build for the host's
+  architecture). On 2026-11-10, Always Free gave 2 OCPUs and 12 GB of memory in total, and Oracle
+  may reclaim an Always Free instance that is idle for 7 days (95th-percentile CPU, network and
+  memory use under 20%). A demo with few viewers can meet that rule.
+- A DNS A (and AAAA) record from the host name (`CMCD_HOST`, for example `cmcd.example.org`) to
+  the host. A second name for SSH, for example `ch.example.org`, is optional.
 - Inbound ports open, in the cloud firewall and in the host's own firewall:
 
   | Port    | For                                                               |
@@ -80,8 +84,25 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
 - Grafana: anyone can view the dashboard. `admin` (password `CMCD_GRAFANA_ADMIN_PASSWORD`) can
   sign in, but cannot change the dashboard: it is provisioned read-only, so change
   `deploy/grafana/dashboards/cmcd.json` instead.
-- ClickHouse has no published port. Its admin user `default` logs in from inside the container
-  only (`deploy/clickhouse/default-user-local.xml`):
+- ClickHouse has no public port. Its native port binds to the host's loopback
+  (`127.0.0.1:9000`), so `clickhouse-client` on your computer reaches it through an SSH tunnel to
+  the host:
+
+  ```bash
+  ssh -N -L 9000:127.0.0.1:9000 ubuntu@ch.example.org
+  ```
+
+  ```bash
+  clickhouse-client --host 127.0.0.1 --user cmcd_grafana --ask-password
+  ```
+
+  `cmcd_grafana` reads only. Its password is `CMCD_GRAFANA_PASSWORD` in `deploy/.env.production`.
+  If a local ClickHouse already uses port 9000, tunnel another local port (`-L 9001:…`, then
+  `--port 9001`).
+
+- The admin user `default` logs in from inside the container only
+  (`deploy/clickhouse/default-user-local.xml`); the tunnel's connections come from the Docker
+  network's gateway, and `default` is refused there:
 
   ```bash
   docker compose -f deploy/compose.prod.yaml exec clickhouse sh -c 'clickhouse-client --password "$CLICKHOUSE_PASSWORD"'
@@ -115,6 +136,11 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
   only adds privileges. To add new grants to an existing volume, run
   `docker compose -f deploy/compose.prod.yaml exec clickhouse /cmcd/create-users.sh`. It does not
   change a password or a profile limit: use `ALTER USER` or `ALTER SETTINGS PROFILE` for those.
+
+- Host name: point the new name's DNS record to the host, change `CMCD_HOST` in
+  `deploy/.env.production` (`init-env.sh` never overwrites the file), and run the `up -d` command
+  again. Caddy gets the new name's certificate, and the collector and Grafana start with it. The
+  records stay. Players that kept the old collector URL must change it.
 
 ## Use another Grafana
 
