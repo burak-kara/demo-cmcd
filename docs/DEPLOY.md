@@ -25,7 +25,9 @@ and its relay field at `moqt://relay.moqtail.dev`; both stay editable.
   may reclaim an Always Free instance that is idle for 7 days (95th-percentile CPU, network and
   memory use under 20%). A demo with few viewers can meet that rule.
 - A DNS A (and AAAA) record from the host name (`CMCD_HOST`, for example `cmcd.example.org`) to
-  the host. A second name for SSH, for example `ch.example.org`, is optional.
+  the host. A second name for SSH, for example `ch.example.org`, is optional. With Cloudflare
+  DNS, set both records to **DNS only**: its proxy carries HTTP(S) over TCP only, so players
+  cannot reach the collector on UDP 443, and SSH does not pass.
 - Inbound ports open, in the cloud firewall and in the host's own firewall:
 
   | Port    | For                                                               |
@@ -36,14 +38,17 @@ and its relay field at `moqt://relay.moqtail.dev`; both stay editable.
 
   On Oracle Cloud, add the ports to the subnet's security list. Oracle's Ubuntu images also have
   `iptables` rules that reject other inbound traffic: add an `ACCEPT` rule for each port, and
-  save the rules (`netfilter-persistent save`).
+  save the rules (`netfilter-persistent save`). Save them before you install Docker: the saved
+  file then does not hold Docker's own chains, which Docker adds again at each start.
 
 Docker Desktop on macOS is not a test host for this stack: there, replies to UDP sent to a
 published port do not reach the sender, so no QUIC handshake completes.
 
 ## Start it
 
-Run every command from the repository root.
+Run every command from the repository root. If the repository is private, give the host a
+read-only deploy key (`gh repo deploy-key add`) and clone over SSH
+(`git@github.com:burak-kara/demo-cmcd.git`).
 
 ```bash
 git clone --recurse-submodules https://github.com/burak-kara/demo-cmcd.git && cd demo-cmcd
