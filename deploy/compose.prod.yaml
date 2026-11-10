@@ -131,9 +131,9 @@ services:
       CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD}
     command:
       - --cert-file
-      - /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}/${CMCD_HOST}.crt
+      - /certificate/${CMCD_HOST}.crt
       - --key-file
-      - /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}/${CMCD_HOST}.key
+      - /certificate/${CMCD_HOST}.key
       - --clickhouse-url
       - http://clickhouse:8123
       - --relay-url
@@ -141,8 +141,15 @@ services:
     # Players connect to moqt://<CMCD_HOST>, port 443 by default (the page's default).
     ports:
       - 443:4443/udp
+    # Only the directory of this host's certificate and key, not the rest of Caddy's storage (its
+    # ACME account key). A renewal replaces the files in the directory, so the mount sees it.
     volumes:
-      - caddy_data:/caddy:ro
+      - type: volume
+        source: caddy_data
+        target: /certificate
+        read_only: true
+        volume:
+          subpath: caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}
 
 volumes:
   caddy_data:

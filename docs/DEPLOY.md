@@ -79,7 +79,8 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
 ## Certificates
 
 - Caddy renews the certificate about 30 days before it expires.
-- The collector reads the same certificate from Caddy's storage. It checks the file every hour,
+- The collector reads the same certificate from Caddy's storage, which it mounts read-only, only
+  the directory of this host's certificate and key. It checks the file every hour,
   and serves new connections with a renewed certificate; open connections keep theirs. It logs
   `certificate … reloaded`. A restart is not necessary.
 - The collector checks the relay's certificate against the image's CA store (`ca-certificates`).
