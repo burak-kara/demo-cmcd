@@ -135,6 +135,14 @@ See the logs with `docker compose -f deploy/compose.prod.yaml logs <service>`.
 
 4. Dashboard: `https://<CMCD_HOST>/grafana/` shows **Live sessions** with the viewer, without a
    login.
+5. End to end, hidden tabs (`dev/e2e/hidden-viewer.mjs`, throwaway Chrome as its header says):
+   against the deployed page, as the collector refuses pages of other origins, vite on localhost
+   included (`--allowed-origin`, `compose.prod.yaml`):
+
+   ```bash
+   APP_URL=https://<CMCD_HOST>/ COLLECTOR_URL=moqt://<CMCD_HOST> RELAY_URL=moqt://relay.moqtail.dev \
+     TARGETS=both node dev/e2e/hidden-viewer.mjs
+   ```
 
 ## Update
 
