@@ -53,6 +53,10 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - Stage by explicit path. Never `git add -A`, `git add .`, `git commit -a`, `git stash` or
   `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`).
   Before committing, check that `git diff --cached --name-only` lists only your paths.
+- Merging PRs on `burak-kara/demo-cmcd`: rebase merges only. A PR in a stack merges only
+  through `PUT repos/{owner}/{repo}/pulls/{n}/merge-async` (`merge_method=rebase`; poll
+  `…/merge-async/{uuid}`), and it also merges the open PRs below it. Merge bottom-up, and wait
+  for CI after each one: GitHub retargets the next PR to `main` and rebases it.
 - Change what a valid CMCD record is in `dev/conformance/cmcd/records.json` first, then fix
   whichever receiver fails (`packages/cmcd`, `apps/collector`).
 - `deploy/.env.development` (local secrets) is committed; `deploy/.env.production` (deployment
@@ -74,6 +78,13 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
   compose creates the users with the default passwords (`cmcd`), and the collector cannot log in.
 - End-to-end (hidden tabs, CMCD in ClickHouse): `/e2e-hidden` runs `dev/e2e/hidden-viewer.mjs`
   with the relay, collector, vite and a throwaway Chrome.
+- Production stack: every `docker compose -f deploy/compose.prod.yaml …` command needs
+  `--env-file deploy/.env.production` (required variables). On a remote host, `scp` a script and
+  run it with `</dev/null`: `docker compose exec -T` in `ssh host bash -s < script` reads the
+  rest of the script as its stdin.
+- E2E against a deployment: `APP_URL=https://<CMCD_HOST>/ COLLECTOR_URL=moqt://<CMCD_HOST>`
+  (the collector refuses other origins, vite included), and a throwaway Chrome without
+  `--webtransport-developer-mode`, so the real certificate is checked.
 - Stop test servers by the PID recorded at start (`$!`), never by port.
 
 ## Claude Code setup
