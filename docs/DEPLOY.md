@@ -25,9 +25,9 @@ and its relay field at `moqt://relay.moqtail.dev`; both stay editable.
   may reclaim an Always Free instance that is idle for 7 days (95th-percentile CPU, network and
   memory use under 20%). A demo with few viewers can meet that rule.
 - A DNS A (and AAAA) record from the host name (`CMCD_HOST`, for example `cmcd.example.org`) to
-  the host. A second name for SSH, for example `ch.example.org`, is optional. With Cloudflare
-  DNS, set both records to **DNS only**: its proxy carries HTTP(S) over TCP only, so players
-  cannot reach the collector on UDP 443, and SSH does not pass.
+  the host. With Cloudflare DNS, set the record to **DNS only**: its proxy carries HTTP(S) over
+  TCP only, so players cannot reach the collector on UDP 443. SSH needs no DNS name: use the
+  host's IP address, through an alias in `~/.ssh/config` ([Access](#access)).
 - Inbound ports open, in the cloud firewall and in the host's own firewall:
 
   | Port    | For                                                               |
@@ -101,10 +101,20 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
   the collector's inserts would fail too.
 - ClickHouse has no public port. Its native port binds to the host's loopback
   (`127.0.0.1:9000`), so `clickhouse-client` on your computer reaches it through an SSH tunnel to
-  the host:
+  the host. Give the host an alias in `~/.ssh/config` on your computer:
+
+  ```text
+  Host cmcd-vm
+    HostName 203.0.113.10
+    User ubuntu
+    IdentityFile ~/.ssh/<the host's key>
+  ```
+
+  `HostName` is the host's public IP address. If the host gets a new address, change it here.
+  Then open the tunnel:
 
   ```bash
-  ssh -N -L 9000:127.0.0.1:9000 ubuntu@ch.example.org
+  ssh -N -L 9000:127.0.0.1:9000 cmcd-vm
   ```
 
   ```bash
