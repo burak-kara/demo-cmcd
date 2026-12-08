@@ -109,7 +109,7 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
   the host. Give the host an alias in `~/.ssh/config` on your computer:
 
   ```text
-  Host cmcd-vm
+  Host oracle-vm
     HostName 203.0.113.10
     User ubuntu
     IdentityFile ~/.ssh/<the host's key>
@@ -119,7 +119,7 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
   Then open the tunnel:
 
   ```bash
-  ssh -N -L 9000:127.0.0.1:9000 cmcd-vm
+  ssh -N -L 9000:127.0.0.1:9000 oracle-vm
   ```
 
   ```bash
