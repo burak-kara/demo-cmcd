@@ -51,6 +51,7 @@ read-only deploy key (`gh repo deploy-key add`) and clone over SSH
 (`git@github.com:burak-kara/demo-cmcd.git`).
 
 ```bash
+sudo mkdir -p /srv/edge/sites && docker network create edge   # once per host
 git clone --recurse-submodules https://github.com/burak-kara/demo-cmcd.git && cd demo-cmcd
 deploy/init-env.sh cmcd.example.org you@example.org
 COMMIT=$(git rev-parse --short HEAD) docker compose --env-file deploy/.env.production \
@@ -61,6 +62,10 @@ COMMIT=$(git rev-parse --short HEAD) docker compose --env-file deploy/.env.produ
 `deploy/.env.production.example`: the host name, the email for Let's Encrypt, and a random
 password for each user. It never overwrites the file. Keep a copy of the passwords in a secret
 store. To use another relay for the Relay target, set `CMCD_RELAY_URL` in the file.
+
+The first line makes what Caddy needs for [Other sites](#other-sites): the directory of their site
+files and the external network `edge`. Without the network, `up` stops with
+`network edge declared as external, but could not be found`.
 
 At first start:
 
@@ -162,7 +167,9 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
 ## Update
 
 - Code: `git pull --recurse-submodules`, then run the `up -d --build` command again. The records,
-  the certificate and Grafana's state stay in their volumes.
+  the certificate and Grafana's state stay in their volumes. A host that ran the stack before
+  [Other sites](#other-sites) existed needs the first line of [Start it](#start-it) once, before
+  the `up`.
 - Dashboard: Grafana reads a changed `cmcd.json` without a restart. A changed datasource file
   needs `docker compose … restart grafana`.
 - ClickHouse users: the `CREATE` statements in `users.sql` are `IF NOT EXISTS`, a `GRANT` only
@@ -178,6 +185,34 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
   `deploy/.env.production` (`init-env.sh` never overwrites the file), and run the `up -d` command
   again. Caddy gets the new name's certificate, and the collector and Grafana start with it. The
   records stay. Players that kept the old collector URL must change it.
+
+## Other sites
+
+The stack's Caddy also serves other sites on the host, each from its own stack. Caddy holds TCP
+80 and 443 for all of them and gets each site's certificate. The interface is:
+
+- The host directory `/srv/edge/sites`, mounted read-only at `/etc/caddy/sites`. Caddy imports
+  every `*.caddy` file there, after this stack's site.
+- The external Docker network `edge`. Caddy is on it and on the stack's own network. Another
+  stack puts its service on `edge`, with an alias that is unique on the host, and its site file
+  proxies to that alias. Caddy reaches this stack's services by the aliases `cmcd-web` and
+  `cmcd-grafana`, so a service named `web` on `edge` does not take their place.
+
+The global options of `deploy/caddy/Caddyfile` apply to every site: one ACME issuer, and no
+HTTP/3 (UDP 443 is the collector's). A site served this way gets HTTP/1.1 and HTTP/2 only.
+
+To add or change a site, copy its file to `/srv/edge/sites/`, then validate and reload. Do not
+skip the validation: Caddy refuses an invalid file at reload and keeps the running configuration,
+but at its next start it stops, and this stack's page and Grafana go down with the other sites.
+
+```bash
+docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec caddy \
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec caddy \
+  caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+To remove a site, delete its file, then validate and reload the same way.
 
 ## Use another Grafana
 

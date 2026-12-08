@@ -22,6 +22,8 @@
 #
 # Public ports: TCP 80 (ACME) and 443 (the page, Grafana at /grafana/), UDP 443 (the collector).
 # ClickHouse has no public port: its native port binds to the host's loopback, for an SSH tunnel.
+# Caddy is also the edge of other sites on the host: it imports their site files from
+# /srv/edge/sites and joins the external network `edge` (docs/DEPLOY.md, Other sites).
 
 name: demo-cmcd-prod
 
@@ -38,8 +40,10 @@ services:
       - 443:443
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/edge/sites:/etc/caddy/sites:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks: [default, edge]
     # Healthy once the certificate exists; the collector starts only then.
     healthcheck:
       test:
@@ -59,6 +63,10 @@ services:
       args:
         COMMIT: ${COMMIT:-unknown}
     restart: unless-stopped
+    # Caddy's upstream name: unique, unlike the service name, on Caddy's two networks.
+    networks:
+      default:
+        aliases: [cmcd-web]
 
   clickhouse:
     image: clickhouse/clickhouse-server:25.8
@@ -111,6 +119,10 @@ services:
       - grafana:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards-cmcd:ro
+    # Caddy's upstream name, as for web.
+    networks:
+      default:
+        aliases: [cmcd-grafana]
 
   collector:
     build:
@@ -153,6 +165,11 @@ services:
         read_only: true
         volume:
           subpath: caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}
+
+networks:
+  # Shared with the other stacks behind this Caddy; created once by hand (docs/DEPLOY.md).
+  edge:
+    external: true
 
 volumes:
   caddy_data:

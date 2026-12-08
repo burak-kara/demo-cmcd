@@ -3,6 +3,8 @@
 # The edge of the production stack (compose.prod.yaml), on one host name. Caddy gets and renews
 # its Let's Encrypt certificate (HTTP-01 on port 80), and serves the page and Grafana over HTTPS.
 # The collector reads the same certificate from Caddy's storage, for WebTransport on UDP 443.
+# Other sites on the host add a site file to the host's /srv/edge/sites/ (imported at the end),
+# and reach Caddy on the external Docker network `edge` (docs/DEPLOY.md, Other sites).
 {
   email {$ACME_EMAIL}
   # One issuer only, so the certificate files have a fixed path for the collector.
@@ -13,12 +15,17 @@
   }
 }
 
+# Upstreams by their aliases on `default`, not by service name: Caddy is also on `edge`, where
+# another stack's service may have the same name.
 {$CMCD_HOST} {
   @grafana path /grafana /grafana/*
   handle @grafana {
-    reverse_proxy grafana:3000
+    reverse_proxy cmcd-grafana:3000
   }
   handle {
-    reverse_proxy web:80
+    reverse_proxy cmcd-web:80
   }
 }
+
+# The site files of other stacks. A pattern that matches no file is accepted.
+import /etc/caddy/sites/*.caddy
