@@ -4,7 +4,7 @@
 # its Let's Encrypt certificate (HTTP-01 on port 80), and serves the page and Grafana over HTTPS.
 # The collector reads the same certificate from Caddy's storage, for WebTransport on UDP 443.
 # Other sites on the host add a site file to the host's /srv/edge/sites/ (imported at the end),
-# and reach Caddy on the external Docker network `edge` (docs/DEPLOY.md, Other sites).
+# and reach Caddy on the external Docker network `edge` (docs/deployment.md, Other sites).
 {
   email {$ACME_EMAIL}
   # One issuer only, so the certificate files have a fixed path for the collector.

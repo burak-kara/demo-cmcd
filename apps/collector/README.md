@@ -230,7 +230,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--relay-url`                   | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`      | `4096`                  | CMCD tracks the relay may push at once                              |
 
-With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/DEPLOY.md](../../docs/DEPLOY.md) covers the production stack.
+With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/deployment.md](../../docs/deployment.md) covers the production stack.
 
 `--allowed-origin` takes an origin as browsers send it, `https://host[:port]` in lower case, without a path or the default port. With it, a WebTransport session from another origin, or without an `Origin` header, gets 403 (logged at most once per 10 s, with the count), and raw QUIC is refused in the TLS handshake: it carries no origin, and browsers cannot use it. The Relay target is not affected, as the collector dials the relay. A browser sets `Origin` and a page cannot change it, so the option keeps out pages of other sites; any other client can send any `Origin`, so it does not keep out scripts.
 

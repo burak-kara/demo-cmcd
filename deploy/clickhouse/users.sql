@@ -32,7 +32,7 @@ GRANT CREATE DATABASE, CREATE TABLE, ALTER ADD COLUMN, INSERT ON cmcd.* TO cmcd_
 -- Anonymous viewers can send any query through Grafana, all as this user, so
 -- max_memory_usage_for_user caps their queries together: they fail at that cap, before the
 -- server's own limit (90% of RAM), where cmcd_writer's inserts would fail too. 6 GB is half of
--- the 12 GB VM (docs/DEPLOY.md); one viewer of 30 days of 10 M rows used 3.3 GB. Not
+-- the 12 GB VM (docs/deployment.md); one viewer of 30 days of 10 M rows used 3.3 GB. Not
 -- max_concurrent_queries_for_user: one viewer sends 21 queries at once.
 --
 -- The ALTER sets the profile on a server that has it already. Not CREATE OR REPLACE: that makes

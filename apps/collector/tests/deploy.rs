@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The Grafana files in `deploy/` agree with each other. A shared Grafana has other datasources and
-//! its own default one (docs/DEPLOY.md), so every query of the dashboard must name the CMCD
+//! its own default one (docs/deployment.md), so every query of the dashboard must name the CMCD
 //! datasource: one that names none would query the shared default.
 
 use serde_json::Value;

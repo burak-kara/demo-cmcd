@@ -14,7 +14,7 @@
 
 # The whole demo on one host and one host name (CMCD_HOST): the page, the collector, ClickHouse,
 # Grafana, and Caddy for TLS. The relay is MOQtail's. Run it from the repository root, with the
-# submodule checked out (docs/DEPLOY.md):
+# submodule checked out (docs/deployment.md):
 #
 #   deploy/init-env.sh <host name> <email>      # once: writes deploy/.env.production
 #   COMMIT=$(git rev-parse --short HEAD) docker compose --env-file deploy/.env.production \
@@ -23,7 +23,7 @@
 # Public ports: TCP 80 (ACME) and 443 (the page, Grafana at /grafana/), UDP 443 (the collector).
 # ClickHouse has no public port: its native port binds to the host's loopback, for an SSH tunnel.
 # Caddy is also the edge of other sites on the host: it imports their site files from
-# /srv/edge/sites and joins the external network `edge` (docs/DEPLOY.md, Other sites).
+# /srv/edge/sites and joins the external network `edge` (docs/deployment.md, Other sites).
 
 name: demo-cmcd-prod
 
@@ -78,7 +78,7 @@ services:
       CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:?set CMCD_CLICKHOUSE_PASSWORD}
       CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:?set CMCD_GRAFANA_PASSWORD}
     # The native port, on the host's loopback only: clickhouse-client reaches it through an SSH
-    # tunnel to the host (docs/DEPLOY.md, Access). It is not a public port.
+    # tunnel to the host (docs/deployment.md, Access). It is not a public port.
     ports:
       - 127.0.0.1:9000:9000
     volumes:
@@ -167,7 +167,7 @@ services:
           subpath: caddy/certificates/acme-v02.api.letsencrypt.org-directory/${CMCD_HOST}
 
 networks:
-  # Shared with the other stacks behind this Caddy; created once by hand (docs/DEPLOY.md).
+  # Shared with the other stacks behind this Caddy; created once by hand (docs/deployment.md).
   edge:
     external: true
 

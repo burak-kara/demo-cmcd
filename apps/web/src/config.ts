@@ -20,7 +20,7 @@ export const DEFAULT_RELAY_URL =
 
 /**
  * CMCD collector the Publish tab starts with: the host that serves this page, since the
- * production stack serves the page and the collector under one name (docs/DEPLOY.md). Set
+ * production stack serves the page and the collector under one name (docs/deployment.md). Set
  * VITE_DEFAULT_CMCD_COLLECTOR_URL to change it, as `vite dev` does. Empty in the form means the
  * relay.
  */

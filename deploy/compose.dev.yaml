@@ -24,7 +24,7 @@
 #   CMCD_GRAFANA_PASSWORD           `cmcd_grafana`, Grafana's read-only user
 #   CMCD_GRAFANA_ADMIN_PASSWORD     Grafana `admin` user
 # ClickHouse creates both CMCD users (clickhouse/users.sql) on first start only, with an empty
-# volume. The production stack (compose.prod.yaml, docs/DEPLOY.md) uses the same files.
+# volume. The production stack (compose.prod.yaml, docs/deployment.md) uses the same files.
 
 name: demo-cmcd
 
