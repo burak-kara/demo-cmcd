@@ -289,7 +289,7 @@ impl Publications {
     let verdict = judge(publish, &collector.prefix, counted, max, conflicts);
     if verdict == Verdict::Accept {
       self.accepted_total.fetch_add(1, Ordering::Relaxed);
-      let track = Track::new(publish, self.target);
+      let track = Track::new(publish, self.target.clone());
       tracks.insert(publish.track_alias, Arc::new(track));
       drop(tracks);
       self.added.notify_waiters();
@@ -726,7 +726,7 @@ fn ingest(sink: &Sink, track: &Track, group: u64, payload: Option<&[u8]>) {
     namespace: namespace.clone(),
     player: player.clone(),
     group,
-    target: track.target,
+    target: track.target.clone(),
   };
   for record in &parsed.records {
     debug!(namespace, player, group, ts = record.t, "CMCD record");
@@ -740,6 +740,11 @@ mod tests {
   use moqtail::model::common::pair::KeyValuePair;
   use moqtail::model::common::varint::BufMutVarIntExt;
   use moqtail::model::property::track_property::TrackProperty;
+
+  /// The relay target, as the relay route names it.
+  fn relay() -> Target {
+    Target::Relay("relay.example:443".into())
+  }
 
   fn publish_in(
     namespace: &str,
@@ -928,7 +933,7 @@ mod tests {
   #[test]
   fn an_open_limit_counts_the_publications_not_yet_released() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
+    let publications = Publications::new(relay(), PublicationLimit::Open(2), true);
     assert_eq!(publications.admit(&publish(1), &collector), Verdict::Accept);
     assert_eq!(publications.admit(&publish(2), &collector), Verdict::Accept);
     assert!(is_refused(publications.admit(&publish(3), &collector)));
@@ -951,7 +956,7 @@ mod tests {
   #[test]
   fn a_released_alias_can_be_used_again() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
+    let publications = Publications::new(relay(), PublicationLimit::Open(2), true);
     publications.admit(&publish(1), &collector);
     let track = publications.end(1).unwrap();
     publications.release(1, &track);
@@ -967,7 +972,7 @@ mod tests {
   #[test]
   fn a_track_published_twice_is_refused_until_the_first_ends() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(4), true);
+    let publications = Publications::new(relay(), PublicationLimit::Open(4), true);
     let first = publish_in("cmcd/a", "p", 1, vec![]);
     let again = publish_in("cmcd/a", "p", 2, vec![]);
     assert_eq!(publications.admit(&first, &collector), Verdict::Accept);
@@ -983,7 +988,7 @@ mod tests {
   fn a_second_publication_of_a_track_under_its_alias_is_refused_not_closed() {
     // Concurrent subscriptions to one track may share an alias (draft-22 §3.1.3).
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(4), true);
+    let publications = Publications::new(relay(), PublicationLimit::Open(4), true);
     let first = publish_in("cmcd/a", "p", 1, vec![]);
     assert_eq!(publications.admit(&first, &collector), Verdict::Accept);
     assert!(matches!(
@@ -994,7 +999,7 @@ mod tests {
 
   #[test]
   fn a_track_is_named_by_its_namespace_and_name() {
-    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), Target::Relay);
+    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), relay());
     assert!(track.is_named_by(&publish_in("cmcd/a", "p", 2, vec![])));
     assert!(!track.is_named_by(&publish_in("cmcd/b", "p", 1, vec![])));
     assert!(!track.is_named_by(&publish_in("cmcd/a", "q", 1, vec![])));
@@ -1025,7 +1030,7 @@ mod tests {
 
   #[test]
   fn the_relay_route_expects_odd_request_ids() {
-    let relay = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
+    let relay = Publications::new(relay(), PublicationLimit::Open(2), true);
     assert_eq!(relay.use_request_id(1), Ok(()));
     assert_eq!(
       relay.use_request_id(0),
@@ -1042,7 +1047,7 @@ mod tests {
   #[test]
   fn an_ended_publication_frees_its_alias_while_it_lingers() {
     let collector = collector();
-    let publications = Publications::new(Target::Relay, PublicationLimit::Open(2), true);
+    let publications = Publications::new(relay(), PublicationLimit::Open(2), true);
     publications.admit(&publish(1), &collector);
     let ended = publications.end(1).unwrap();
     // The relay pushes the track again under the same alias before the linger is over.
@@ -1084,7 +1089,7 @@ mod tests {
   #[tokio::test]
   async fn queues_the_records_of_an_object() {
     let (sink, mut rows) = Sink::new(8);
-    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), Target::Relay);
+    let track = Track::new(&publish_in("cmcd/a", "p", 1, vec![]), relay());
     let payload = br#"[{"t":1,"data":{"v":2,"e":"t"}},{"t":2,"data":{"v":1}}]"#;
     ingest(&sink, &track, 3, Some(payload));
     ingest(&sink, &track, 4, Some(b"not json"));
@@ -1093,6 +1098,7 @@ mod tests {
     let row = rows.try_recv().unwrap();
     assert_eq!((row.group_id, row.ts, row.player.as_str()), (3, 1, "p"));
     assert_eq!(row.target, "relay");
+    assert_eq!(row.relay, "relay.example:443");
     assert!(rows.try_recv().is_err());
   }
 }

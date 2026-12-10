@@ -49,10 +49,12 @@ const MIN_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const STABLE_FOR: Duration = Duration::from_secs(60);
 
-/// Subscribes to the CMCD tracks on `url` and stores their records, reconnecting until
-/// `stop` is sent to. Never returns an error: a relay that is down or restarting is retried.
+/// Subscribes to the CMCD tracks on `url` and stores their records under the relay's
+/// `name`, reconnecting until `stop` is sent to. Never returns an error: a relay that is down
+/// or restarting is retried.
 pub async fn run(
   url: RelayUrl,
+  name: Arc<str>,
   collector: Arc<Collector>,
   limit: usize,
   mut stop: watch::Receiver<()>,
@@ -76,7 +78,7 @@ pub async fn run(
               return;
             }
             // The collector dialed the relay: the relay is the server.
-            _ = session::serve_publications(&connection, collector.clone(), Target::Relay, limit, true) => {
+            _ = session::serve_publications(&connection, collector.clone(), Target::Relay(name.clone()), limit, true) => {
               "connection closed".to_string()
             }
             reason = watch_subscription(subscription) => {
@@ -338,7 +340,8 @@ mod tests {
       sink,
     });
     let (stop, stopped) = watch::channel(());
-    let subscriber = tokio::spawn(run(url.clone(), collector, 4096, stopped));
+    let name = url.authority().into();
+    let subscriber = tokio::spawn(run(url.clone(), name, collector, 4096, stopped));
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     // Players reporting through the relay, 50 per connection: each track keeps its data

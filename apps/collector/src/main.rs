@@ -129,14 +129,19 @@ async fn main() -> Result<()> {
     sink,
   });
   let (stop_relay, relay_stop) = watch::channel(());
-  let relay = cli.relay_url.clone().map(|url| {
-    tokio::spawn(relay::run(
-      url,
-      collector.clone(),
-      cli.relay_max_publications as usize,
-      relay_stop,
-    ))
-  });
+  let relay = cli
+    .relay_url
+    .clone()
+    .zip(cli.relay_name())
+    .map(|(url, name)| {
+      tokio::spawn(relay::run(
+        url,
+        name.into(),
+        collector.clone(),
+        cli.relay_max_publications as usize,
+        relay_stop,
+      ))
+    });
   let connections = Arc::new(Semaphore::new(cli.max_connections));
   let admission = Admission::new(
     cli.allowed_origins.clone(),
@@ -161,7 +166,8 @@ async fn main() -> Result<()> {
     cli
       .relay_url
       .as_ref()
-      .map(|url| format!(", subscribing to relay {url}"))
+      .zip(cli.relay_name())
+      .map(|(url, name)| format!(", subscribing to relay {url} (relay column {name:?})"))
       .unwrap_or_default(),
   );
 

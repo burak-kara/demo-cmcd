@@ -74,6 +74,19 @@ pub struct Cli {
   /// CMCD tracks the relay may push at once; each holds a request stream
   #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u64).range(1..=65536))]
   pub relay_max_publications: u64,
+  /// The relay's name in the `relay` column of its records [default: `host:port` of
+  /// `--relay-url`]
+  #[arg(long, requires = "relay_url", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+  pub relay_name: Option<String>,
+}
+
+impl Cli {
+  /// The `relay` column of the relay route's records: `--relay-name`, else the `host:port`
+  /// of `--relay-url`. `None` without a relay.
+  pub fn relay_name(&self) -> Option<String> {
+    let url = self.relay_url.as_ref()?;
+    Some(self.relay_name.clone().unwrap_or_else(|| url.authority()))
+  }
 }
 
 /// A relay reached over raw QUIC, `moqt://host[:port][/path]`.
@@ -528,5 +541,29 @@ mod tests {
         "--relay-max-publications {max} must be rejected"
       );
     }
+  }
+
+  #[test]
+  fn names_the_relay_by_its_url_unless_told_otherwise() {
+    let cli = Cli::try_parse_from(["cmcd-collector"]).unwrap();
+    assert_eq!(cli.relay_name(), None);
+    let url = ["cmcd-collector", "--relay-url", "moqt://relay-1.example/x"];
+    let cli = Cli::try_parse_from(url).unwrap();
+    assert_eq!(cli.relay_name().as_deref(), Some("relay-1.example:443"));
+    let cli = Cli::try_parse_from([&url[..], &["--relay-name", "relay-1"]].concat()).unwrap();
+    assert_eq!(cli.relay_name().as_deref(), Some("relay-1"));
+  }
+
+  #[test]
+  fn rejects_a_relay_name_without_a_relay_or_an_empty_one() {
+    assert!(Cli::try_parse_from(["cmcd-collector", "--relay-name", "relay-1"]).is_err());
+    let empty = [
+      "cmcd-collector",
+      "--relay-url",
+      "moqt://r.example",
+      "--relay-name",
+      "",
+    ];
+    assert!(Cli::try_parse_from(empty).is_err());
   }
 }

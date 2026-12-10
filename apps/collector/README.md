@@ -100,7 +100,7 @@ Run every command below from the repository root: the default certificate paths 
    Use the address the relay listens on (`--host` of the relay): `localhost` resolves to `::1` first, where a relay started with `--host 127.0.0.1` does not listen. Once ready, it logs:
 
    ```
-   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123, subscribing to relay moqt://127.0.0.1:4433
+   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123, subscribing to relay moqt://127.0.0.1:4433 (relay column "127.0.0.1:4433")
    INFO cmcd_collector::relay: subscribed to the CMCD tracks on the relay relay=moqt://127.0.0.1:4433 prefix=/cmcd
    ```
 
@@ -219,19 +219,20 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 
 ## Options
 
-| Option                          | Default                 | Meaning                                                             |
-| ------------------------------- | ----------------------- | ------------------------------------------------------------------- |
-| `--port`                        | `4443`                  | UDP port, on all interfaces                                         |
-| `--cert-file`, `--key-file`     | `cert/*.pem`            | TLS certificate and key, read again every hour (below)              |
-| `--namespace-prefix`            | `cmcd`                  | only tracks under this prefix are accepted                          |
-| `--clickhouse-url`              | `http://localhost:8123` | ClickHouse HTTP interface, `http://` or `https://`                  |
-| `--clickhouse-user`             | `cmcd_writer`           | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
-| `--max-connections`             | `10000`                 | connections served at once; more are refused                        |
-| `--max-connections-per-address` | `256`                   | connections from one IP address (IPv6: its /64) served at once      |
-| `--allowed-origin`              | none: every origin      | origin of a page that may connect over WebTransport; repeatable     |
-| `--max-publications`            | `16`                    | PUBLISH requests accepted per player connection                     |
-| `--relay-url`                   | none                    | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
-| `--relay-max-publications`      | `4096`                  | CMCD tracks the relay may push at once                              |
+| Option                          | Default                      | Meaning                                                             |
+| ------------------------------- | ---------------------------- | ------------------------------------------------------------------- |
+| `--port`                        | `4443`                       | UDP port, on all interfaces                                         |
+| `--cert-file`, `--key-file`     | `cert/*.pem`                 | TLS certificate and key, read again every hour (below)              |
+| `--namespace-prefix`            | `cmcd`                       | only tracks under this prefix are accepted                          |
+| `--clickhouse-url`              | `http://localhost:8123`      | ClickHouse HTTP interface, `http://` or `https://`                  |
+| `--clickhouse-user`             | `cmcd_writer`                | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
+| `--max-connections`             | `10000`                      | connections served at once; more are refused                        |
+| `--max-connections-per-address` | `256`                        | connections from one IP address (IPv6: its /64) served at once      |
+| `--allowed-origin`              | none: every origin           | origin of a page that may connect over WebTransport; repeatable     |
+| `--max-publications`            | `16`                         | PUBLISH requests accepted per player connection                     |
+| `--relay-url`                   | none                         | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
+| `--relay-max-publications`      | `4096`                       | CMCD tracks the relay may push at once                              |
+| `--relay-name`                  | `host:port` of `--relay-url` | the relay's name in the `relay` column of the records it pushes     |
 
 With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/deployment.md](../../docs/deployment.md) covers the production stack.
 
@@ -254,14 +255,15 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 
 [`schema.sql`](schema.sql) creates `cmcd.records`, one row per record.
 
-| Column                            | Contents                                                                                                         |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `received_at`                     | the collector's clock; aggregate by it, because players' clocks can be skewed                                    |
-| `ts`                              | the record's own index `t`, on the player's clock                                                                |
-| `namespace`, `player`, `group_id` | the track the record came on (`player` is its name, resolved from `%player-id%`) and the group that carried it   |
-| `target`                          | the route: `collector` (the player connected here) or `relay` (pushed by the relay); older rows read `collector` |
-| `sid`                             | the session id, also a column of its own because the table is sorted by it                                       |
-| `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                                 |
+| Column                            | Contents                                                                                                               |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `received_at`                     | the collector's clock; aggregate by it, because players' clocks can be skewed                                          |
+| `ts`                              | the record's own index `t`, on the player's clock                                                                      |
+| `namespace`, `player`, `group_id` | the track the record came on (`player` is its name, resolved from `%player-id%`) and the group that carried it         |
+| `target`                          | the route: `collector` (the player connected here) or `relay` (pushed by the relay); older rows read `collector`       |
+| `relay`                           | the relay that pushed the record (`--relay-name`); empty for the `collector` target, and in rows older than the column |
+| `sid`                             | the session id, also a column of its own because the table is sorted by it                                             |
+| `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                                       |
 
 `data.ltc` and `data.pt` compare the player's clock with the publisher's, so they are only as accurate as the two clocks agree (see [Known limitations](../../docs/known-limitations.md)).
 

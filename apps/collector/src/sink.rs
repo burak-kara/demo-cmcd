@@ -196,7 +196,7 @@ mod tests {
       namespace: "cmcd/a".to_string(),
       player: "p".to_string(),
       group,
-      target: Target::Relay,
+      target: Target::Relay("relay-1.example:443".into()),
     };
     let parsed =
       parse_payload(br#"{"t":1,"data":{"v":2,"e":"t","bl":"(4100;v 900;a)","ltc":812}}"#).unwrap();
@@ -211,7 +211,7 @@ mod tests {
   #[test]
   fn splits_the_schema_into_its_statements() {
     let statements = schema_statements();
-    assert_eq!(statements.len(), 3);
+    assert_eq!(statements.len(), 4);
     assert_eq!(statements[0], "CREATE DATABASE IF NOT EXISTS cmcd");
     assert!(statements[1].starts_with("CREATE TABLE IF NOT EXISTS cmcd.records ("));
     assert!(statements[1].contains("data JSON("));
@@ -221,6 +221,12 @@ mod tests {
       statements[2],
       "ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS target LowCardinality(String) \
        DEFAULT 'collector' AFTER group_id"
+    );
+    // Then the relay column: older relay rows read an empty relay.
+    assert_eq!(
+      statements[3],
+      "ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS relay LowCardinality(String) \
+       DEFAULT '' AFTER target"
     );
     // `Client::query` binds `?`, so the schema must not contain one.
     assert!(!SCHEMA.contains('?'));
@@ -324,10 +330,18 @@ mod tests {
     writing.await.unwrap();
 
     // Keys are typed sub-columns of `data`, and the shorthand columns read from them.
-    type Stored = (u64, String, i64, Option<i64>, Option<i64>, Option<i64>);
+    type Stored = (
+      u64,
+      String,
+      String,
+      i64,
+      Option<i64>,
+      Option<i64>,
+      Option<i64>,
+    );
     let stored: Vec<Stored> = admin
       .query(
-        "SELECT group_id, target, data.bl['a'], data.ltc, bl, msd FROM records \
+        "SELECT group_id, target, relay, data.bl['a'], data.ltc, bl, msd FROM records \
          WHERE player = ? ORDER BY group_id",
       )
       .bind(&player)
@@ -342,7 +356,18 @@ mod tests {
       .await
       .unwrap();
     let expected: Vec<_> = (0..3)
-      .map(|g| (g, "relay".to_string(), 900, Some(812), Some(4100), None))
+      .map(|g| {
+        let relay = "relay-1.example:443".to_string();
+        (
+          g,
+          "relay".to_string(),
+          relay,
+          900,
+          Some(812),
+          Some(4100),
+          None,
+        )
+      })
       .collect();
     assert_eq!(stored, expected);
   }
