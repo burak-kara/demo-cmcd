@@ -93,12 +93,12 @@ impl Sink {
       Ok(()) => {}
       Err(mpsc::error::TrySendError::Full(_)) => {
         if let Some(dropped) = DROPPED.hit() {
-          warn!(dropped, "ClickHouse writer is behind, CMCD records dropped");
+          warn!(dropped, "record writer is behind, CMCD records dropped");
         }
       }
       Err(mpsc::error::TrySendError::Closed(_)) => {
         if !WRITER_GONE.swap(true, Ordering::Relaxed) {
-          error!("ClickHouse writer has stopped, CMCD records are no longer stored");
+          error!("record writer has stopped, CMCD records are no longer stored");
         }
       }
     }

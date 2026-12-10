@@ -100,7 +100,7 @@ Run every command below from the repository root: the default certificate paths 
    Use the address the relay listens on (`--host` of the relay): `localhost` resolves to `::1` first, where a relay started with `--host 127.0.0.1` does not listen. Once ready, it logs:
 
    ```
-   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, storing in http://localhost:8123, subscribing to relay moqt://127.0.0.1:4433 (relay column "127.0.0.1:4433")
+   INFO cmcd_collector: cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https://, raw QUIC moqt://), namespace prefix /cmcd, writing to http://localhost:8123, subscribing to relay moqt://127.0.0.1:4433 (relay column "127.0.0.1:4433")
    INFO cmcd_collector::relay: subscribed to the CMCD tracks on the relay relay=moqt://127.0.0.1:4433 prefix=/cmcd
    ```
 
@@ -226,6 +226,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--namespace-prefix`            | `cmcd`                       | only tracks under this prefix are accepted                          |
 | `--clickhouse-url`              | `http://localhost:8123`      | ClickHouse HTTP interface, `http://` or `https://`                  |
 | `--clickhouse-user`             | `cmcd_writer`                | ClickHouse user; the password comes from `CMCD_CLICKHOUSE_PASSWORD` |
+| `--stdout`                      | off                          | records and logs to stdout as JSON lines, not ClickHouse (below)    |
 | `--max-connections`             | `10000`                      | connections served at once; more are refused                        |
 | `--max-connections-per-address` | `256`                        | connections from one IP address (IPv6: its /64) served at once      |
 | `--allowed-origin`              | none: every origin           | origin of a page that may connect over WebTransport; repeatable     |
@@ -246,6 +247,42 @@ The collector reads `--cert-file` every hour. When its contents change, as after
 A collector next to a relay that players never connect to runs with `--relay-only`: it dials the relay, and opens no listening port. It needs `--relay-url`, and refuses the options of the player route: `--port`, `--cert-file`, `--key-file`, `--max-connections`, `--allowed-origin`, `--max-connections-per-address` and `--max-publications`. If the relay subscription stops for a reason other than a shutdown, the collector exits with an error, so that a restart policy starts it again. Several such collectors, one next to each relay, store into one ClickHouse; `--relay-name` tells their rows apart.
 
 `RUST_LOG` sets the log level (default `info`). At `debug`, every record is logged.
+
+### JSON lines on stdout
+
+With `--stdout`, the collector does not connect to ClickHouse. It writes each record and each log line to stdout as one JSON object per line, for a log shipper such as Vector that reads the container's output and routes each line by its `type`:
+
+- `cmcd`: a record, with the columns of [`cmcd.records`](#storage). `data` is an object, and the times are in ms since the Unix epoch, as ClickHouse reads them into `DateTime64(3)`. So a shipper can insert the line into `cmcd.records` as `JSONEachRow`, with `input_format_skip_unknown_fields = 1` for `type`.
+
+  ```json
+  {
+    "type": "cmcd",
+    "received_at": 1762339200123,
+    "ts": 1762339200000,
+    "namespace": "cmcd/relay/moqtail/red-fox",
+    "player": "p",
+    "group_id": 7,
+    "target": "relay",
+    "relay": "relay-1.moqtail.dev:443",
+    "sid": "s1",
+    "data": { "v": 2, "e": "t", "sid": "s1", "ltc": 812 }
+  }
+  ```
+
+- `app`: a log line: `time` (RFC 3339, UTC), `level`, `target` (the Rust module), `message`, and `fields`, the event's other fields, absent when it has none. The MOQtail library logs through it too.
+
+  ```json
+  {
+    "type": "app",
+    "time": "2026-11-05T10:59:53.432302Z",
+    "level": "WARN",
+    "target": "cmcd_collector::relay",
+    "message": "relay subscription lost (connection closed), reconnecting",
+    "fields": { "relay": "moqt://relay-1.moqtail.dev:443" }
+  }
+  ```
+
+One thread writes stdout, and writes each line whole, so the two kinds never mix within a line. If the reader stalls, only that thread waits: the collector keeps serving the relay, drops records once its queue is full (`record writer is behind`), and drops log lines too, then reports how many (`stdout is behind, log lines dropped`). Warnings and errors, such as `record writer is behind` with its count, are kept aside instead and written once the reader resumes, up to 64 of them; more are dropped and counted. If a write fails, as when the reader closes the pipe, the collector says so on stderr and exits with an error, so that a restart policy starts it again. A closed file descriptor 1 is the exception: Rust's stdout ignores writes to it, so nothing is reported.
 
 For example, to accept `metrics/…` tracks on port 5443 against another ClickHouse server:
 
@@ -347,7 +384,7 @@ Without `--env-file`, ClickHouse creates its users with the default passwords, a
 | The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                                                                 |
 | The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-22, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-22.                                      |
 | Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden and the catalog has no audio track (Camera only). Keep the viewer window visible.                                                                  |
-| The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                                                             |
+| The collector logs `record writer is behind, CMCD records dropped`                                                                                        | ClickHouse is too slow or unreachable, or with `--stdout`, the reader of stdout (the log shipper). Records are dropped rather than queued in memory; check ClickHouse or the shipper.                                  |
 | Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                                                         |
 
 ## Limits
@@ -380,6 +417,7 @@ Not done yet:
 | `src/relay.rs`                    | the relay subscription: connect, SETUP, SUBSCRIBE_TRACKS, retry           |
 | `src/record.rs`                   | record validation and the row each record becomes                         |
 | `src/sink.rs`                     | the queue and the batched ClickHouse writer                               |
+| `src/json_lines.rs`               | `--stdout`: the stdout thread, the record and log line formats            |
 | `schema.sql`                      | the `cmcd.records` table                                                  |
 | `/deploy/`                        | the ClickHouse and Grafana stack, with the dashboard                      |
 

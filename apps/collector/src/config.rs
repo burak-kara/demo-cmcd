@@ -50,6 +50,10 @@ pub struct Cli {
   /// ClickHouse user, created by `deploy/clickhouse/users.sql`
   #[arg(long, default_value = "cmcd_writer")]
   pub clickhouse_user: String,
+  /// Write records and logs to stdout as JSON lines (`type` `cmcd` or `app`), for a log
+  /// shipper, instead of storing records in ClickHouse
+  #[arg(long, conflicts_with_all = ["clickhouse_url", "clickhouse_user"])]
+  pub stdout: bool,
   /// Connections served at once; more are refused
   #[arg(long, default_value_t = 10_000)]
   pub max_connections: usize,
@@ -603,6 +607,23 @@ mod tests {
     ] {
       let cli = Cli::try_parse_from([&only[..], option].concat());
       assert!(cli.is_err(), "--relay-only must reject {option:?}");
+    }
+  }
+
+  #[test]
+  fn writes_to_clickhouse_unless_stdout() {
+    assert!(!Cli::try_parse_from(["cmcd-collector"]).unwrap().stdout);
+    assert!(
+      Cli::try_parse_from(["cmcd-collector", "--stdout"])
+        .unwrap()
+        .stdout
+    );
+    for option in [
+      &["--clickhouse-url", "http://ch:8123"][..],
+      &["--clickhouse-user", "u"],
+    ] {
+      let cli = Cli::try_parse_from([&["cmcd-collector", "--stdout"][..], option].concat());
+      assert!(cli.is_err(), "--stdout must reject {option:?}");
     }
   }
 
