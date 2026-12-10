@@ -83,7 +83,7 @@ Run every command below from the repository root: the default certificate paths 
    docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
    ```
 
-   On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
+   On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. It also creates `cmcd_vector`, insert-only, for Vector (`deploy/clickhouse/vector-user.sql`). Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
 
    A volume from before these users has no users yet. Create them once, with the passwords of the running container:
 
@@ -427,10 +427,10 @@ Run the tests:
 cargo test -p cmcd-collector
 ```
 
-Three tests are skipped unless you ask for them. Two need the compose stack running: the ClickHouse round trip, which writes as `cmcd_writer`, reads back as `default` and then deletes its rows; and the privilege limits of `cmcd_writer` and `cmcd_grafana`:
+Three tests are skipped unless you ask for them. Two need the compose stack running: the ClickHouse round trip, which writes as `cmcd_writer`, reads back as `default` and then deletes its rows; and the privilege limits of `cmcd_writer`, `cmcd_grafana` and `cmcd_vector`:
 
 ```bash
-(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD CMCD_CLICKHOUSE_ADMIN_PASSWORD CMCD_GRAFANA_PASSWORD
+(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD CMCD_CLICKHOUSE_ADMIN_PASSWORD CMCD_GRAFANA_PASSWORD CMCD_VECTOR_PASSWORD
  CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored stores_rows limits_each_user)
 ```
 

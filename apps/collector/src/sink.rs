@@ -418,5 +418,29 @@ mod tests {
       writer.query("SELECT count() FROM records").execute().await,
       "(ACCESS_DENIED)",
     );
+
+    // Vector inserts into the table, and does nothing else.
+    let vector = server("cmcd_vector", "CMCD_VECTOR_PASSWORD").with_database(DATABASE);
+    let probe = format!("vector-probe-{}", std::process::id());
+    vector
+      .query(&format!("INSERT INTO records (player) VALUES ('{probe}')"))
+      .execute()
+      .await
+      .unwrap();
+    for statement in [
+      "SELECT count() FROM records",
+      "ALTER TABLE records ADD COLUMN IF NOT EXISTS probe UInt8",
+      "CREATE TABLE probe (x UInt8) ENGINE = Memory",
+      "DROP TABLE records",
+    ] {
+      refused(vector.query(statement).execute().await, "(ACCESS_DENIED)");
+    }
+    server("default", "CMCD_CLICKHOUSE_ADMIN_PASSWORD")
+      .with_database(DATABASE)
+      .query("DELETE FROM records WHERE player = ?")
+      .bind(&probe)
+      .execute()
+      .await
+      .unwrap();
   }
 }
