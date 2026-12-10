@@ -46,9 +46,7 @@ published port do not reach the sender, so no QUIC handshake completes.
 
 ## Start it
 
-Run every command from the repository root. If the repository is private, give the host a
-read-only deploy key (`gh repo deploy-key add`) and clone over SSH
-(`git@github.com:burak-kara/demo-cmcd.git`).
+Run every command from the repository root.
 
 ```bash
 sudo mkdir -p /srv/edge/sites && docker network create edge   # once per host

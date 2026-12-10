@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Refuses a commit whose paths or added lines name a local doc (see local_names.sh). Git runs it
+# on the index being committed, so `git commit -- <paths>` is checked on exactly those paths.
+set -euo pipefail
+source "$(dirname "$0")/local_names.sh"
+
+names=$(local_names)
+[[ -n $names ]] || exit 0
+
+hits=$(
+  {
+    git diff --cached --name-only --diff-filter=ACMR | sed 's/^/path: /'
+    git diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR |
+      awk '/^\+\+\+ / { file = substr($0, 7); next } /^\+/ { print file ": " substr($0, 2) }'
+  } | grep -F -f <(printf '%s\n' "$names") || true
+)
+if [[ -n $hits ]]; then
+  echo "pre-commit: these staged lines name local docs, which must stay out of committed files:" >&2
+  printf '%s\n' "$hits" >&2
+  exit 1
+fi

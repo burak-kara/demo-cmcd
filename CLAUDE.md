@@ -23,9 +23,10 @@ MOQtail is a git submodule at `vendor/moqtail`, pinned to a `moqtail/moqtail` ma
 (draft-ietf-moq-transport-22). Never edit files under `vendor/`: what the pinned library lacks is
 handled in this repo, and listed under "Known limitations" in `README.md`.
 
-The standards (MOQT draft-22, MSF-01, CMSF-01 for the CMAF media, CTA-5004-B, the CMCD event
-timeline draft) and the other
-local docs are not in git: `CLAUDE.local.md` lists them. Read it at session start.
+The standards are MOQT draft-22, MSF-01, CMSF-01 for the CMAF media, CTA-5004-B and the CMCD
+event timeline draft. The local docs (the standards, the open work, past mistakes and the review
+decisions to keep, MOQtail's own bugs) are not in git: `CLAUDE.local.md` lists them. Read it at
+session start.
 
 ## Conventions
 
@@ -49,7 +50,8 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - Log through moqtail's `logger`.
 - Rust uses 2-space indentation (`rustfmt.toml`); clippy runs with `-D warnings`.
 - Conventional commits (`type(scope): subject`), signed off (`git commit -s`), hooks on, never
-  `--no-verify`.
+  `--no-verify`. No AI attribution lines (`Co-Authored-By: Claude`, `Claude-Session`,
+  `Generated with Claude`): the repository is public.
 - Stage by explicit path. Never `git add -A`, `git add .`, `git commit -a`, `git stash` or
   `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`).
   Before committing, check that `git diff --cached --name-only` lists only your paths.
@@ -92,6 +94,11 @@ local docs are not in git: `CLAUDE.local.md` lists them. Read it at session star
 - `.claude/hooks/guard.sh` blocks edits under `vendor/` and the forbidden git commands above.
 - `.claude/hooks/after-edit.sh` runs prettier on each edited file and fails when a file that needs
   the license header lacks it.
+- `scripts/git-hooks/commit-msg` checks the subject (conventional, at most 72 characters) and the
+  sign-off, and refuses AI attribution lines. `scripts/git-hooks/pre-commit` refuses staged paths
+  and lines that name a local doc: the names come from the "Local docs" block of the local
+  exclude file (`git rev-parse --git-path info/exclude`), never from a tracked file. Turn them on
+  once per clone: `git config core.hooksPath scripts/git-hooks`.
 - `cmcd-spec-reviewer` (`.claude/agents/`) reviews CMCD changes against the standards: run it on
   changes to `packages/cmcd`, `apps/collector`, `dev/conformance/` or the hooks in
   `apps/web/src/hooks/`.

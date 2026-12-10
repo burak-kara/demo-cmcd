@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Checks a commit message against CLAUDE.md: a conventional subject of at most 72 characters, a
+# Signed-off-by line, no AI attribution lines and no local doc names (see local_names.sh). Merge,
+# revert, fixup!, squash! and amend! subjects skip the subject and sign-off checks.
+set -euo pipefail
+source "$(dirname "$0")/local_names.sh"
+
+# The message without the scissors section. Lines starting with # stay in for the trailer and
+# name checks: git keeps them when the message comes from -m.
+msg=$(awk '/^# -+ >8 -+$/ { exit } 1' "$1")
+subject=$(printf '%s\n' "$msg" | sed -n '/^#/ d; /[^[:space:]]/ { p; q; }')
+errors=()
+
+case $subject in
+  'Merge '* | 'Revert "'* | 'fixup! '* | 'squash! '* | 'amend! '*) ;;
+  *)
+    conventional='^(feat|fix|docs|style|refactor|perf|test|chore|ci)(\([a-z0-9/._-]+\))?!?: [^ ]'
+    [[ $subject =~ $conventional ]] ||
+      errors+=("subject is not 'type(scope): description' with type feat|fix|docs|style|refactor|perf|test|chore|ci")
+    ((${#subject} <= 72)) || errors+=("subject has ${#subject} characters; the limit is 72")
+    grep -q '^Signed-off-by: ' <<<"$msg" || errors+=("no Signed-off-by line: commit with -s")
+    ;;
+esac
+
+if grep -Eiq '^(co-authored-by:.*(claude|anthropic)|claude-session:)|generated (with|by) .*claude' <<<"$msg"; then
+  errors+=("AI attribution line (Co-Authored-By: Claude, Claude-Session, Generated with Claude): remove it")
+fi
+
+names=$(local_names)
+if [[ -n $names ]] && grep -qF -f <(printf '%s\n' "$names") <<<"$msg"; then
+  errors+=("the message names a local doc, which must stay out of commits")
+fi
+
+if ((${#errors[@]})); then
+  printf 'commit-msg: %s\n' "${errors[@]}" >&2
+  exit 1
+fi
