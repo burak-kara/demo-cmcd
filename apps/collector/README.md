@@ -32,7 +32,7 @@ The publisher's catalog lists a CMCD publish track per target, and a player publ
 - **`collector`**: the track's `connectionUri` names the collector, and MSF-01 §5.2.36 says a player then "MUST establish a new MOQT connection to this URI for publishing the track data". The player keeps watching through the relay and publishes its CMCD track on a second MOQT session, to the collector.
 - **`relay`**: the track has no `connectionUri`, so the player publishes it on the connection that delivered the catalog (MSF-01 §5.2.36): the WebTransport session it watches on, with no connection to the collector. With `--relay-url`, the collector connects to that relay and sends SUBSCRIBE_TRACKS for its namespace prefix; the relay then pushes a PUBLISH for every CMCD track published there, now and later (draft-ietf-moq-transport-22 §3.6). The relay knows nothing about CMCD.
 
-The [README](../../README.md#connections) lists the sessions each viewer opens per choice of targets.
+[How it works](../../docs/how-it-works.md#connections) lists the sessions each viewer opens per choice of targets.
 
 Each target has its own namespace (`cmcd/relay/…`, `cmcd/collector/…`): MSF-01 §5.2.3 requires track names unique per namespace. A player reporting to both targets reports everything twice, with the same `sid`; the two copies are numbered (`sn`) and derived (`bs`, `bsd`) per target (CTA-5004-B), so they are stored apart, never merged.
 
@@ -71,7 +71,7 @@ Each object is an Event Timeline document. Its records are checked the way `pack
 
 - **Docker** with Compose, for ClickHouse and Grafana.
 - **A Rust toolchain**, to build and run the collector.
-- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector uses the relay's mkcert certificate, `cert/cert.pem` and `cert/key.pem` (the [README](../../README.md#set-up) creates it). It must cover the host players connect to (`localhost` for local runs).
+- **A TLS certificate that browsers trust.** Players connect over WebTransport, so the collector uses the relay's mkcert certificate, `cert/cert.pem` and `cert/key.pem` (the [README](../../README.md#run-it) creates it). It must cover the host players connect to (`localhost` for local runs).
 
 Run every command below from the repository root: the default certificate paths are relative to it.
 
@@ -117,7 +117,7 @@ Run every command below from the repository root: the default certificate paths 
 3. Under **Viewers report to**, choose **Relay**, **Collector**, or both. `vite dev` pre-fills the collector URL with `moqt://localhost:4443`; otherwise set it to the collector's URL. Viewers on other machines need a URL they can reach, and the certificate must cover that host. **Relay** reaches ClickHouse only while a collector runs with `--relay-url`.
 4. Click **Go Live**, then open the watch URL and click **Connect**.
 
-Each viewer's **Watch** tab lists its CMCD targets, `→ cmcd/relay/<namespace> · <relay host>` and `→ cmcd/collector/<namespace> · <collector host>`, with the number of reports sent. Keep viewer windows visible: Chrome defers media playback in hidden tabs, and until playback starts a player reports only `sta=s` (starting).
+Each viewer's **Watch** tab lists its CMCD targets, `→ cmcd/relay/<namespace> · <relay host>` and `→ cmcd/collector/<namespace> · <collector host>`, with the number of reports sent. Chrome pauses video-only media in hidden tabs, and until playback starts a player reports only `sta=s` (starting). A silent audio track (Screen Share, Test Source) keeps a hidden viewer playing; a publisher with only a Camera has none, so keep its viewers visible.
 
 ### With any other publisher
 
@@ -149,23 +149,26 @@ Open <http://localhost:3000>. The **CMCD** dashboard (folder **CMCD**) is the ho
 
 The **Target**, **Namespace** and **Session** variables filter every panel (a session is labeled with the first 8 characters of its `sid`). **Target** takes one route at a time: a viewer reporting to both targets sends every report twice, and no panel should count both. A session is live if it reported in the last 20 s, whatever the time range, and its latest `sta` is not `q` (quit).
 
-| Row        | Panel                            | Shows                                                                       |
-| ---------- | -------------------------------- | --------------------------------------------------------------------------- |
-| Now        | Live sessions                    | the number of live sessions                                                 |
-| Now        | Playback state of live sessions  | each live session's latest `sta` (playing, rebuffering, paused, …)          |
-| Now        | Startup delay (msd)              | mean ± std of each session's startup delay                                  |
-| Now        | Rebuffers (bsa, bsda)            | total rebuffer count and time across sessions                               |
-| Now        | Latest values of live sessions   | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session         |
-| Experience | Playback state (sta) per session | every reported `sta`, one row per session                                   |
-| Experience | Rebuffer ratio per session       | growth of `bsda` over the session's time in the range                       |
-| Experience | Latency (ltc) per session        | `ltc` over time                                                             |
-| Experience | Dropped frames per interval      | growth of `dfa` per interval                                                |
-| Delivery   | bl, mtp, br, pb per session      | buffer length, measured throughput, encoded and playhead bitrate over time  |
-| Delivery   | Reports per target               | per session and target, ignoring **Target** and **Namespace**: groups, gaps |
-| Events     | Event mix (e)                    | records per `e` token over time, with totals                                |
-| Events     | Backgrounded sessions (bg)       | share of sessions reporting `bg` per interval                               |
-| Events     | Errors (ec)                      | records carrying error codes                                                |
-| Records    | Records (collapsed)              | the latest 500 records, with the full JSON of each                          |
+| Row        | Panel                                 | Shows                                                                       |
+| ---------- | ------------------------------------- | --------------------------------------------------------------------------- |
+| Now        | Live sessions                         | the number of live sessions                                                 |
+| Now        | Playback state of live sessions       | each live session's latest `sta` (playing, rebuffering, paused, …)          |
+| Now        | Startup delay (msd)                   | mean ± std of each session's startup delay                                  |
+| Now        | Rebuffers (bsa, bsda)                 | total rebuffer count and time across sessions                               |
+| Now        | Latest values of live sessions        | mean ± std of `bl`, `ltc`, `mtp`, `br`, one sample per live session         |
+| Experience | Playback state (sta) per session      | every reported `sta`, one row per session                                   |
+| Experience | Rebuffer ratio per session (bsda)     | growth of `bsda` over the session's time in the range                       |
+| Experience | Latency (ltc) per session             | `ltc` over time                                                             |
+| Experience | Dropped frames per interval (dfa)     | growth of `dfa` per interval                                                |
+| Delivery   | Buffer length (bl) per session        | `bl` over time                                                              |
+| Delivery   | Measured throughput (mtp) per session | `mtp` over time                                                             |
+| Delivery   | Encoded bitrate (br) per session      | `br` over time                                                              |
+| Delivery   | Playhead bitrate (pb) per session     | `pb` over time                                                              |
+| Delivery   | Reports per target                    | per session and target, ignoring **Target** and **Namespace**: groups, gaps |
+| Events     | Event mix (e)                         | records per `e` token over time, with totals                                |
+| Events     | Backgrounded sessions (bg)            | share of sessions reporting `bg` per interval                               |
+| Events     | Errors (ec)                           | records carrying error codes                                                |
+| Records    | Records                               | the latest 500 records, with the full JSON of each (the row is collapsed)   |
 
 ### Query the data yourself
 
@@ -260,7 +263,7 @@ CMCD_CLICKHOUSE_PASSWORD=… cargo run -p cmcd-collector -- \
 | `sid`                             | the session id, also a column of its own because the table is sorted by it                                       |
 | `data`                            | every CMCD key of the record, in ClickHouse's native `JSON` type                                                 |
 
-`data.ltc` and `data.pt` compare the player's clock with the publisher's, so they are only as accurate as the two clocks agree (see [Known limitations](../../README.md#known-limitations)).
+`data.ltc` and `data.pt` compare the player's clock with the publisher's, so they are only as accurate as the two clocks agree (see [Known limitations](../../docs/known-limitations.md)).
 
 ### Every CMCD key is a typed column of `data`
 
@@ -338,7 +341,7 @@ Without `--env-file`, ClickHouse creates its users with the default passwords, a
 | The Watch tab shows the CMCD target as failed, and the collector logs nothing                                                                             | The browser could not connect. Check that the collector is running, that the **CMCD collector** URL is right, and that the browser trusts the certificate for that host.                                               |
 | The collector logs `PUBLISH refused: this collector accepts CMCD tracks only`                                                                             | The track's namespace is outside `--namespace-prefix`. Make the catalog entry's namespace start with the prefix, or change the prefix.                                                                                 |
 | The collector logs `invalid Request ID closes the session`, `unexpected message on …`, `control stream failed` or `malformed datagram closes the session` | The peer broke draft-ietf-moq-transport-22, and the collector closed its session ([How players reach it](#how-players-reach-it)). Check that the player or relay speaks draft-22.                                      |
-| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden. Keep the viewer window visible.                                                                                                                   |
+| Rows arrive, but `bl` and `msd` stay empty and `sta` is `s`                                                                                               | The player never started playing, usually because its tab is hidden and the catalog has no audio track (Camera only). Keep the viewer window visible.                                                                  |
 | The collector logs `ClickHouse writer is behind, CMCD records dropped`                                                                                    | ClickHouse is too slow or unreachable. Records are dropped rather than queued in memory; check ClickHouse.                                                                                                             |
 | Grafana panels show "No data"                                                                                                                             | No records in the selected time range. Check the ClickHouse count query above, and the dashboard's time range.                                                                                                         |
 
@@ -359,7 +362,6 @@ Not done yet:
 
 - Authorization: `apps/web` sends the catalog's `token` as the PUBLISH's AUTHORIZATION TOKEN, but the collector does not check it.
 - The connection setup code is copied from the relay, and the relay dial from the moqtail client, rather than shared through `moqtail-rs`.
-- Local development uses a single ClickHouse user; Grafana has no separate read-only user.
 
 ## Development
 

@@ -136,7 +136,8 @@ docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml log
   docker compose --env-file deploy/.env.production -f deploy/compose.prod.yaml exec clickhouse sh -c 'clickhouse-client --password "$CLICKHOUSE_PASSWORD"'
   ```
 
-- The collector accepts CMCD from any client: it checks no token yet.
+- The collector accepts CMCD from any client: see "Who can write CMCD" in
+  [Known limitations](known-limitations.md).
 
 ## Check
 

@@ -28,7 +28,7 @@
 // clicks Connect in each. Window 2 shows the dashboard. The dashboard window takes the top 70% of
 // the screen, window 1 the bottom 90%, in front. Press Ctrl-C to quit: the script closes the app
 // tabs one at a time, then Chrome, and removes the temporary profile. Closing Chrome yourself ends
-// every relay session at once, which can stall the relay (README.md, Known limitations).
+// every relay session at once: relays before moqtail c0621f3 could deadlock on that.
 //
 // The profile is new, not --guest: guest mode disables extensions, and Chrome creates split views
 // only for an extension (chrome.tabs.create splitWithTabId). The script loads a generated one over
@@ -46,8 +46,8 @@ const APP_URL = process.env.APP_URL ?? 'http://localhost:5173/'
 const GRAFANA_URL = process.env.GRAFANA_URL ?? 'http://localhost:3000/d/cmcd'
 // From Go Live to opening the watch tabs.
 const WATCH_DELAY_MS = 5000
-// Between closing two app tabs on quit. The pinned relay can deadlock when two sessions that
-// published tracks end together; its cleanup of one takes a few ms.
+// Between closing two app tabs on quit. Relays before moqtail c0621f3 could deadlock when two
+// sessions that published tracks ended together; the relay's cleanup of one takes a few ms.
 // The gap also keeps the ends apart when the relay finds a closed session only by its idle timeout.
 const CLOSE_GAP_MS = 1000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

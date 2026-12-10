@@ -6,13 +6,14 @@ Instructions for AI agents in this repository. `AGENTS.md`, if added, only point
 
 The MOQtail CMCD demo: a browser publisher and player (`apps/web`) that report CMCD v2 over
 MOQT, a collector (`apps/collector`, Rust) that stores the reports in ClickHouse, and a Grafana
-dashboard (`deploy/`). User documentation is `README.md`.
+dashboard (`deploy/`). User documentation is `README.md`, the files it links in `docs/`, and
+`apps/collector/README.md`.
 
 Viewers report to the targets the publisher's catalog names: straight to the collector (its own
 session), through the relay (on the viewer's relay session; the unmodified relay re-publishes the
 track to the collector, subscribed with `SUBSCRIBE_TRACKS`), or both. `usePlayback` owns the
 viewer's one relay session per Connect and its one catalog subscription; `Player` and
-`CmcdSession` use the session and never disconnect it (README, "How viewers report CMCD").
+`CmcdSession` use the session and never disconnect it (`docs/how-it-works.md`, "Connections").
 
 Packages layer as follows: `packages/cmcd` (CMCD encoding, reporting session, player metrics)
 and `packages/media` (CMAF muxers, catalog subscription, player, live-edge buffer, publish
@@ -21,7 +22,7 @@ pipeline) both build on `packages/msf` (the catalog fields the library lacks, MS
 
 MOQtail is a git submodule at `vendor/moqtail`, pinned to a `moqtail/moqtail` main commit
 (draft-ietf-moq-transport-22). Never edit files under `vendor/`: what the pinned library lacks is
-handled in this repo, and listed under "Known limitations" in `README.md`.
+handled in this repo, and listed in `docs/known-limitations.md`.
 
 The standards are MOQT draft-22, MSF-01, CMSF-01 for the CMAF media, CTA-5004-B and the CMCD
 event timeline draft. The local docs (the standards, the open work, past mistakes and the review
