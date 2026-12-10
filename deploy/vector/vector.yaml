@@ -1,0 +1,80 @@
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reference Vector config: the CMCD records that relay collectors write to stdout
+# (`cmcd-collector --stdout`, deploy/compose.relay-collector.yaml) into ClickHouse's cmcd.records.
+#
+# Each collector line is one JSON object with a `type`. This keeps the `cmcd` lines and inserts
+# them as rows; the `app` lines (the collector's logs) are left to the host's own log pipeline,
+# which may read the same source. A Vector that already reads the Docker logs plugs its own
+# source into `cmcd_json` instead of `cmcd_collectors`.
+#
+# Set `endpoint` below to the ClickHouse HTTP interface. The password of `cmcd_vector`
+# (deploy/clickhouse/users.sql, insert only) is read from /run/secrets/cmcd_vector_password, as
+# a Docker or compose secret mounts it. Vector 0.61 does not read environment variables in its
+# config unless told to (--dangerously-allow-env-var-interpolation).
+#
+# The table must exist: apply apps/collector/schema.sql and users.sql on the server first
+# (docs/DEPLOY.md). Lines dropped on the way are counted in Vector's
+# component_discarded_events_total: on `cmcd_json`, lines that are not JSON objects (such as a
+# panic message); on `cmcd_records`, lines of another type.
+#
+#   vector test deploy/vector/vector.yaml deploy/vector/vector.test.yaml
+#
+# The test reads the secret too; docs/DEPLOY.md (step 3) runs it with a placeholder.
+
+secret:
+  cmcd:
+    type: directory
+    path: /run/secrets
+
+sources:
+  # The containers of deploy/compose.relay-collector.yaml carry this label.
+  cmcd_collectors:
+    type: docker_logs
+    include_labels:
+      - org.moqtail.cmcd-collector=true
+
+transforms:
+  # The collector's stdout line as the event, if it is a JSON object.
+  cmcd_json:
+    type: remap
+    inputs: [cmcd_collectors]
+    source: |
+      if .stream != "stdout" { abort }
+      line, err = parse_json(.message)
+      if err != null || !is_object(line) { abort }
+      . = object!(line)
+
+  # A `cmcd` line is a row of cmcd.records once `type` is gone.
+  cmcd_records:
+    type: remap
+    inputs: [cmcd_json]
+    source: |
+      if .type != "cmcd" { abort }
+      del(.type)
+
+sinks:
+  cmcd_clickhouse:
+    type: clickhouse
+    inputs: [cmcd_records]
+    endpoint: http://clickhouse:8123
+    database: cmcd
+    table: records
+    auth:
+      strategy: basic
+      user: cmcd_vector
+      password: SECRET[cmcd.cmcd_vector_password]
+    batch:
+      timeout_secs: 1
