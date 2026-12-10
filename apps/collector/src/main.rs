@@ -33,6 +33,7 @@ use moqtail::model::error::TerminationCode;
 use moqtail::transport::connection::TransportConnection;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -119,7 +120,12 @@ async fn main() -> Result<()> {
     shutdown,
   ));
 
-  let (endpoint, mut certificate) = cli.endpoint().await.context("starting the QUIC endpoint")?;
+  // The player route's endpoint and its loaded certificate; none when relay only.
+  let mut listener = if cli.relay_only {
+    None
+  } else {
+    Some(cli.endpoint().await.context("starting the QUIC endpoint")?)
+  };
   let mut certificate_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
   certificate_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
   certificate_check.tick().await;
@@ -129,7 +135,7 @@ async fn main() -> Result<()> {
     sink,
   });
   let (stop_relay, relay_stop) = watch::channel(());
-  let relay = cli
+  let mut relay = cli
     .relay_url
     .clone()
     .zip(cli.relay_name())
@@ -158,9 +164,12 @@ async fn main() -> Result<()> {
   };
   let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
   info!(
-    "{} listening on UDP port {} ({transports}), namespace prefix {}, storing in {}{}",
+    "{} {}, namespace prefix {}, storing in {}{}",
     env!("CMCD_COLLECTOR_VERSION"),
-    cli.port,
+    match listener {
+      Some(_) => format!("listening on UDP port {} ({transports})", cli.port),
+      None => "relay only, no listening port".to_string(),
+    },
     cli.namespace_prefix.to_utf8_path(),
     cli.clickhouse_url,
     cli
@@ -171,12 +180,28 @@ async fn main() -> Result<()> {
       .unwrap_or_default(),
   );
 
+  // Set when the relay task ends on its own: it runs until told to stop, so that is a failure.
+  let mut failure = None;
   loop {
     tokio::select! {
       _ = tokio::signal::ctrl_c() => break,
       _ = sigterm.recv() => break,
-      _ = certificate_check.tick() => cli.reload_certificate(&endpoint, &mut certificate).await,
-      incoming = endpoint.accept() => {
+      _ = certificate_check.tick() => {
+        if let Some((endpoint, certificate)) = &mut listener {
+          cli.reload_certificate(endpoint, certificate).await;
+        }
+      }
+      ended = relay_ended(relay.as_mut()) => {
+        relay = None;
+        let e = match ended {
+          Ok(()) => anyhow::anyhow!("the relay subscription stopped"),
+          Err(e) => anyhow::Error::new(e).context("the relay subscription failed"),
+        };
+        error!("{e:#}, exiting");
+        failure = Some(e);
+        break;
+      }
+      incoming = accept_next(listener.as_ref().map(|(endpoint, _)| endpoint)) => {
         let Some(incoming) = incoming else { break };
         let Ok(permit) = connections.clone().try_acquire_owned() else {
           warn!(remote = %incoming.remote_address(), "connection limit reached, refusing");
@@ -196,7 +221,9 @@ async fn main() -> Result<()> {
   }
 
   info!("shutting down");
-  endpoint.close(0u32.into(), b"collector shutting down");
+  if let Some((endpoint, _)) = &listener {
+    endpoint.close(0u32.into(), b"collector shutting down");
+  }
   let _ = stop_relay.send(());
   if let Some(relay) = relay {
     let _ = relay.await;
@@ -209,7 +236,24 @@ async fn main() -> Result<()> {
       warn!("queued CMCD records not written within {SHUTDOWN_FLUSH_TIMEOUT:?}, dropped")
     }
   }
-  Ok(())
+  failure.map_or(Ok(()), Err)
+}
+
+/// The relay task's end. Without a relay, never ready.
+async fn relay_ended(relay: Option<&mut JoinHandle<()>>) -> Result<(), JoinError> {
+  match relay {
+    Some(relay) => relay.await,
+    None => std::future::pending().await,
+  }
+}
+
+/// The next incoming connection, `None` once the endpoint is closed. Without an endpoint
+/// (relay only), never ready.
+async fn accept_next(endpoint: Option<&quinn::Endpoint>) -> Option<quinn::Incoming> {
+  match endpoint {
+    Some(endpoint) => endpoint.accept().await,
+    None => std::future::pending().await,
+  }
 }
 
 /// Admits a connection (below), within the admission timeout, then serves it.
@@ -315,6 +359,25 @@ fn select_version(offered: &[impl AsRef<str>]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn reports_how_the_relay_task_ended() {
+    let mut finished = tokio::spawn(async {});
+    assert!(relay_ended(Some(&mut finished)).await.is_ok());
+    let mut panicked = tokio::spawn(async { panic!("relay task panic") });
+    assert!(
+      relay_ended(Some(&mut panicked))
+        .await
+        .unwrap_err()
+        .is_panic()
+    );
+  }
+
+  #[tokio::test]
+  async fn without_a_relay_never_reports_an_end() {
+    let waited = tokio::time::timeout(Duration::from_millis(50), relay_ended(None)).await;
+    assert!(waited.is_err());
+  }
 
   #[test]
   fn logs_at_most_once_per_interval_with_the_count_since() {

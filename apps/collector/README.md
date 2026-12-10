@@ -233,6 +233,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--relay-url`                   | none                         | relay to subscribe to (`moqt://host[:port]`), for the Relay target  |
 | `--relay-max-publications`      | `4096`                       | CMCD tracks the relay may push at once                              |
 | `--relay-name`                  | `host:port` of `--relay-url` | the relay's name in the `relay` column of the records it pushes     |
+| `--relay-only`                  | off                          | the relay's tracks only: no listening port, no certificate (below)  |
 
 With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/deployment.md](../../docs/deployment.md) covers the production stack.
 
@@ -241,6 +242,8 @@ With `https://`, the collector checks the ClickHouse certificate against Mozilla
 `--max-connections-per-address` bounds what one client can hold of `--max-connections`. A connection counts once it is admitted, until it closes: over raw QUIC at the end of the handshake, which proves its address; over WebTransport at its request, after the origin check. One more gets HTTP 429 over WebTransport, or a raw-QUIC close with MOQT `INTERNAL_ERROR` and the reason `too many connections from this address` (logged at most once per 10 s, with the count). An IPv4-mapped address counts as IPv4, an IPv6 address by its /64. The default is large because a NAT, as on a conference Wi-Fi, puts many viewers behind one address. The collector must see the clients' own addresses: behind a proxy that replaces them, every client shares one limit. A connection that is not admitted within 10 s (the handshake, and the WebTransport request) is closed: the QUIC idle timeout does not end a client that only acknowledges the collector's keep-alives, and such a client would hold a slot of `--max-connections` with no limit per address.
 
 The collector reads `--cert-file` every hour. When its contents change, as after a renewal, it loads the certificate and the key again and logs `certificate … reloaded`: new connections get the new certificate, open ones keep theirs. If the new files do not load (for example, the key does not match the certificate yet), it logs a warning, keeps the old certificate, and tries again an hour later.
+
+A collector next to a relay that players never connect to runs with `--relay-only`: it dials the relay, and opens no listening port. It needs `--relay-url`, and refuses the options of the player route: `--port`, `--cert-file`, `--key-file`, `--max-connections`, `--allowed-origin`, `--max-connections-per-address` and `--max-publications`. If the relay subscription stops for a reason other than a shutdown, the collector exits with an error, so that a restart policy starts it again. Several such collectors, one next to each relay, store into one ClickHouse; `--relay-name` tells their rows apart.
 
 `RUST_LOG` sets the log level (default `info`). At `debug`, every record is logged.
 

@@ -78,6 +78,22 @@ pub struct Cli {
   /// `--relay-url`]
   #[arg(long, requires = "relay_url", value_parser = clap::builder::NonEmptyStringValueParser::new())]
   pub relay_name: Option<String>,
+  /// Store the relay's tracks only: open no listening port, and need no certificate. For a
+  /// collector next to a relay, which players never connect to
+  #[arg(
+    long,
+    requires = "relay_url",
+    conflicts_with_all = [
+      "port",
+      "cert_file",
+      "key_file",
+      "max_connections",
+      "allowed_origins",
+      "max_connections_per_address",
+      "max_publications",
+    ]
+  )]
+  pub relay_only: bool,
 }
 
 impl Cli {
@@ -552,6 +568,42 @@ mod tests {
     assert_eq!(cli.relay_name().as_deref(), Some("relay-1.example:443"));
     let cli = Cli::try_parse_from([&url[..], &["--relay-name", "relay-1"]].concat()).unwrap();
     assert_eq!(cli.relay_name().as_deref(), Some("relay-1"));
+  }
+
+  #[test]
+  fn serves_players_unless_relay_only() {
+    let cli = Cli::try_parse_from(["cmcd-collector"]).unwrap();
+    assert!(!cli.relay_only);
+    let only = [
+      "cmcd-collector",
+      "--relay-url",
+      "moqt://r.example",
+      "--relay-only",
+    ];
+    assert!(Cli::try_parse_from(only).unwrap().relay_only);
+  }
+
+  #[test]
+  fn rejects_relay_only_without_a_relay_or_with_player_route_options() {
+    assert!(Cli::try_parse_from(["cmcd-collector", "--relay-only"]).is_err());
+    let only = [
+      "cmcd-collector",
+      "--relay-url",
+      "moqt://r.example",
+      "--relay-only",
+    ];
+    for option in [
+      &["--port", "5443"][..],
+      &["--cert-file", "c.pem"],
+      &["--key-file", "k.pem"],
+      &["--max-connections", "10"],
+      &["--allowed-origin", "https://localhost"],
+      &["--max-connections-per-address", "8"],
+      &["--max-publications", "64"],
+    ] {
+      let cli = Cli::try_parse_from([&only[..], option].concat());
+      assert!(cli.is_err(), "--relay-only must reject {option:?}");
+    }
   }
 
   #[test]
