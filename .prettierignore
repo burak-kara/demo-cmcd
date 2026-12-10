@@ -3,3 +3,4 @@ dist/
 target/
 package-lock.json
 .claude/
+CLAUDE.local.md

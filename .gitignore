@@ -436,6 +436,7 @@ cert/*.pem
 
 # Claude Code
 .claude/**.local.**
+CLAUDE.local.md
 .playwright*/
 .superpowers/
 .remember/
