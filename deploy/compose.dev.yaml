@@ -22,9 +22,11 @@
 #   CMCD_CLICKHOUSE_ADMIN_PASSWORD  ClickHouse `default` user, for clickhouse-client
 #   CMCD_CLICKHOUSE_PASSWORD        `cmcd_writer`, the collector's user; pass it to the collector
 #   CMCD_GRAFANA_PASSWORD           `cmcd_grafana`, Grafana's read-only user
+#   CMCD_VECTOR_PASSWORD            `cmcd_vector`, Vector's insert-only user (deploy/vector/)
 #   CMCD_GRAFANA_ADMIN_PASSWORD     Grafana `admin` user
-# ClickHouse creates both CMCD users (clickhouse/users.sql) on first start only, with an empty
-# volume. The production stack (compose.prod.yaml, docs/deployment.md) uses the same files.
+# ClickHouse creates the CMCD users (clickhouse/users.sql, vector-user.sql) on first start only,
+# with an empty volume. The production stack (compose.prod.yaml, docs/deployment.md) uses the same
+# files, without vector-user.sql.
 
 name: demo-cmcd
 
@@ -37,6 +39,7 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       CMCD_CLICKHOUSE_PASSWORD: ${CMCD_CLICKHOUSE_PASSWORD:-cmcd}
       CMCD_GRAFANA_PASSWORD: ${CMCD_GRAFANA_PASSWORD:-cmcd}
+      CMCD_VECTOR_PASSWORD: ${CMCD_VECTOR_PASSWORD:-cmcd}
     ports:
       - 127.0.0.1:8123:8123
     volumes:

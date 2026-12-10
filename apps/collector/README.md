@@ -83,7 +83,7 @@ Run every command below from the repository root: the default certificate paths 
    docker compose --env-file deploy/.env.development -f deploy/compose.dev.yaml up -d
    ```
 
-   On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
+   On first start, with an empty volume, ClickHouse creates two users from `deploy/clickhouse/users.sql`: `cmcd_writer` for the collector and `cmcd_grafana`, read-only, for Grafana. It also creates `cmcd_vector`, insert-only, for Vector (`deploy/clickhouse/vector-user.sql`). Each is limited to the `cmcd` database. The passwords of these users, of the `default` admin user and of Grafana's `admin` are in `deploy/.env.development`, committed for local use. They differ from the compose defaults (`cmcd`, Grafana `admin`): on a stack started without the file, the users have the defaults, and the collector, which takes its password from the file, cannot log in.
 
    A volume from before these users has no users yet. Create them once, with the passwords of the running container:
 
@@ -236,7 +236,7 @@ The **Collector Image** workflow (`.github/workflows/collector.yml`) publishes i
 | `--relay-name`                  | `host:port` of `--relay-url` | the relay's name in the `relay` column of the records it pushes     |
 | `--relay-only`                  | off                          | the relay's tracks only: no listening port, no certificate (below)  |
 
-With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/deployment.md](../../docs/deployment.md) covers the production stack.
+With `https://`, the collector checks the ClickHouse certificate against Mozilla's root certificates, built into it: a certificate from a public CA works, a local mkcert one does not. `--relay-url` checks the relay's certificate against the host's CA store. A shared ClickHouse needs the users of `deploy/clickhouse/users.sql`; [docs/deployment.md](../../docs/deployment.md) covers the production stack, and [docs/relay-collectors.md](../../docs/relay-collectors.md) MOQtail's deployment: a relay-only collector on each relay machine, with `--stdout` and Vector.
 
 `--allowed-origin` takes an origin as browsers send it, `https://host[:port]` in lower case, without a path or the default port. With it, a WebTransport session from another origin, or without an `Origin` header, gets 403 (logged at most once per 10 s, with the count), and raw QUIC is refused in the TLS handshake: it carries no origin, and browsers cannot use it. The Relay target is not affected, as the collector dials the relay. A browser sets `Origin` and a page cannot change it, so the option keeps out pages of other sites; any other client can send any `Origin`, so it does not keep out scripts.
 
@@ -427,10 +427,10 @@ Run the tests:
 cargo test -p cmcd-collector
 ```
 
-Three tests are skipped unless you ask for them. Two need the compose stack running: the ClickHouse round trip, which writes as `cmcd_writer`, reads back as `default` and then deletes its rows; and the privilege limits of `cmcd_writer` and `cmcd_grafana`:
+Three tests are skipped unless you ask for them. Two need the compose stack running: the ClickHouse round trip, which writes as `cmcd_writer`, reads back as `default` and then deletes its rows; and the privilege limits of `cmcd_writer`, `cmcd_grafana` and `cmcd_vector`:
 
 ```bash
-(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD CMCD_CLICKHOUSE_ADMIN_PASSWORD CMCD_GRAFANA_PASSWORD
+(. deploy/.env.development; export CMCD_CLICKHOUSE_PASSWORD CMCD_CLICKHOUSE_ADMIN_PASSWORD CMCD_GRAFANA_PASSWORD CMCD_VECTOR_PASSWORD
  CMCD_CLICKHOUSE_URL=http://localhost:8123 cargo test -p cmcd-collector -- --ignored stores_rows limits_each_user)
 ```
 

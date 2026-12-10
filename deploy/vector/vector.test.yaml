@@ -1,0 +1,67 @@
+# Copyright 2026 The MOQtail Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Unit tests of deploy/vector/vector.yaml:
+#
+#   vector test deploy/vector/vector.yaml deploy/vector/vector.test.yaml
+#
+# The test reads the secret too; docs/relay-collectors.md (step 3) runs it with a placeholder.
+
+tests:
+  - name: a cmcd line becomes the row of its columns
+    inputs:
+      - insert_at: cmcd_json
+        type: log
+        log_fields:
+          stream: stdout
+          container_name: cmcd-collector
+          message: >-
+            {"type":"cmcd","received_at":1762339200123,"ts":1762339200000,"namespace":"cmcd/relay/moqtail/red-fox","player":"p","group_id":7,"target":"relay","relay":"relay-1.moqtail.dev:443","sid":"s1","data":{"v":2,"e":"t","sid":"s1","bl":{"v":4100,"a":900},"ltc":812}}
+    outputs:
+      - extract_from: cmcd_records
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(keys(.), ["data", "group_id", "namespace", "player", "received_at", "relay", "sid", "target", "ts"])
+              assert_eq!(.received_at, 1762339200123)
+              assert_eq!(.relay, "relay-1.moqtail.dev:443")
+              assert_eq!(.data.bl.a, 900)
+              assert_eq!(.data.ltc, 812)
+
+  - name: an app line is not a row
+    inputs:
+      - insert_at: cmcd_json
+        type: log
+        log_fields:
+          stream: stdout
+          message: '{"type":"app","time":"2026-11-05T10:59:53.432302Z","level":"INFO","target":"cmcd_collector","message":"shutting down"}'
+    no_outputs_from: [cmcd_records]
+
+  - name: a line that is not a JSON object is dropped
+    inputs:
+      - insert_at: cmcd_json
+        type: log
+        log_fields:
+          stream: stdout
+          message: thread 'main' panicked at src/main.rs:1:1
+    no_outputs_from: [cmcd_json]
+
+  - name: stderr is not read
+    inputs:
+      - insert_at: cmcd_json
+        type: log
+        log_fields:
+          stream: stderr
+          message: '{"type":"cmcd","received_at":1}'
+    no_outputs_from: [cmcd_json]
