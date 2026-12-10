@@ -18,6 +18,8 @@
 //! Validation follows `dev/conformance/cmcd/records.json`, which the TypeScript receiver
 //! in `packages/cmcd/src/` is tested against too.
 
+use std::sync::Arc;
+
 use clickhouse::Row;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
@@ -321,22 +323,31 @@ pub fn parse_payload(payload: &[u8]) -> Result<ParsedPayload, String> {
   Ok(ParsedPayload { records, rejected })
 }
 
-/// How a record reached the collector, stored in the `target` column. A viewer reporting to
-/// both targets sends two copies of each report, told apart by this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a record reached the collector, stored in the `target` and `relay` columns. A viewer
+/// reporting to both targets sends two copies of each report, told apart by this.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
   /// The player connected to this collector and published its track here.
   Collector,
-  /// The player published its track on a relay, which pushed it to this collector's
-  /// SUBSCRIBE_TRACKS.
-  Relay,
+  /// The player published its track on the named relay, which pushed it to this
+  /// collector's SUBSCRIBE_TRACKS.
+  Relay(Arc<str>),
 }
 
 impl Target {
-  pub fn as_str(self) -> &'static str {
+  /// The `target` column.
+  pub fn as_str(&self) -> &'static str {
     match self {
       Target::Collector => "collector",
-      Target::Relay => "relay",
+      Target::Relay(_) => "relay",
+    }
+  }
+
+  /// The `relay` column: the relay's name, empty for [`Target::Collector`].
+  pub fn relay(&self) -> &str {
+    match self {
+      Target::Collector => "",
+      Target::Relay(name) => name,
     }
   }
 }
@@ -368,6 +379,8 @@ pub struct RecordRow {
   pub group_id: u64,
   /// [`Target::as_str`] of the route the record took.
   pub target: &'static str,
+  /// [`Target::relay`]: the relay that pushed the record, empty for the Collector target.
+  pub relay: String,
   /// `data.sid`, also a column of its own: the table is sorted by it.
   pub sid: String,
   /// The normalized data as JSON, sent as a string into the `JSON` column.
@@ -389,6 +402,7 @@ impl RecordRow {
       player: origin.player.clone(),
       group_id: origin.group,
       target: origin.target.as_str(),
+      relay: origin.target.relay().to_string(),
       sid: data
         .get("sid")
         .and_then(Value::as_str)
@@ -655,12 +669,23 @@ mod tests {
     );
     assert_eq!(row.sid, "abc");
     assert_eq!(row.target, "collector");
+    assert_eq!(row.relay, "");
   }
 
   #[test]
   fn names_each_target_as_the_schema_does() {
     assert_eq!(Target::Collector.as_str(), "collector");
-    assert_eq!(Target::Relay.as_str(), "relay");
+    assert_eq!(
+      Target::Relay("relay-1.example:443".into()).as_str(),
+      "relay"
+    );
+  }
+
+  #[test]
+  fn names_the_relay_of_the_relay_target_only() {
+    assert_eq!(Target::Collector.relay(), "");
+    let relay = Target::Relay("relay-1.example:443".into());
+    assert_eq!(relay.relay(), "relay-1.example:443");
   }
 
   #[test]

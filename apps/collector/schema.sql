@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS cmcd.records (
   player String COMMENT 'track name, resolved from %player-id%',
   group_id UInt64,
   target LowCardinality(String) COMMENT 'route: collector (player connected here) or relay (pushed by a relay)',
+  relay LowCardinality(String) COMMENT 'the relay that pushed the record (--relay-name), empty for target collector',
   sid String COMMENT 'data.sid, a column of its own to sort by',
   data JSON(
     bg Nullable(Bool),
@@ -85,3 +86,6 @@ TTL toDateTime(received_at) + INTERVAL 30 DAY;
 
 -- Tables created before the target column: every row in them came straight from a player.
 ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS target LowCardinality(String) DEFAULT 'collector' AFTER group_id;
+
+-- Tables created before the relay column: their relay rows do not name the relay.
+ALTER TABLE cmcd.records ADD COLUMN IF NOT EXISTS relay LowCardinality(String) DEFAULT '' AFTER target;
