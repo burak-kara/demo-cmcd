@@ -16,7 +16,7 @@
 #
 #   vector test deploy/vector/vector.yaml deploy/vector/vector.test.yaml
 #
-# The test reads the secret too; docs/DEPLOY.md (step 3) runs it with a placeholder.
+# The test reads the secret too; docs/relay-collectors.md (step 3) runs it with a placeholder.
 
 tests:
   - name: a cmcd line becomes the row of its columns

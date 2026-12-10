@@ -21,18 +21,19 @@
 # source into `cmcd_json` instead of `cmcd_collectors`.
 #
 # Set `endpoint` below to the ClickHouse HTTP interface. The password of `cmcd_vector`
-# (deploy/clickhouse/users.sql, insert only) is read from /run/secrets/cmcd_vector_password, as
-# a Docker or compose secret mounts it. Vector 0.61 does not read environment variables in its
-# config unless told to (--dangerously-allow-env-var-interpolation).
+# (deploy/clickhouse/vector-user.sql, insert only) is read from
+# /run/secrets/cmcd_vector_password, as a Docker or compose secret mounts it. Vector 0.61 does not
+# read environment variables in its config unless told to
+# (--dangerously-allow-env-var-interpolation).
 #
-# The table must exist: apply apps/collector/schema.sql and users.sql on the server first
-# (docs/DEPLOY.md). Lines dropped on the way are counted in Vector's
+# The table must exist: apply apps/collector/schema.sql and vector-user.sql on the server first
+# (docs/relay-collectors.md). Lines dropped on the way are counted in Vector's
 # component_discarded_events_total: on `cmcd_json`, lines that are not JSON objects (such as a
 # panic message); on `cmcd_records`, lines of another type.
 #
 #   vector test deploy/vector/vector.yaml deploy/vector/vector.test.yaml
 #
-# The test reads the secret too; docs/DEPLOY.md (step 3) runs it with a placeholder.
+# The test reads the secret too; docs/relay-collectors.md (step 3) runs it with a placeholder.
 
 secret:
   cmcd:

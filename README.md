@@ -88,6 +88,8 @@ npm --workspace web run dev
 - [Known limitations](docs/known-limitations.md).
 - [Development](docs/development.md): layout, tests, end-to-end runs and the moqtail pin.
 - [Deployment](docs/deployment.md): the production stack on one host.
+- [Relay collectors](docs/relay-collectors.md): a relay-only collector on each of MOQtail's relay
+  machines, with Vector, ClickHouse and Grafana.
 - [Conformance](docs/conformance.md): the fixture that both receivers are tested against.
 
 ## License

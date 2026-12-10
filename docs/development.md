@@ -2,16 +2,16 @@
 
 ## Layout
 
-| Path                   | Contents                                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                             |
-| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](../apps/collector/README.md))        |
-| `packages/msf`         | the catalog fields the library's model lacks (publish tracks, init data, version) and MSF URLs                      |
-| `packages/media`       | browser MOQT media: CMAF muxers, relay connection, catalog subscription, player, live-edge buffer, publish pipeline |
-| `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics                         |
-| `deploy`               | the local stack (ClickHouse, Grafana) and the production stack, everything in Docker ([deployment](deployment.md))  |
-| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance](conformance.md))                         |
-| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                                 |
+| Path                   | Contents                                                                                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `apps/web`             | the browser app: a Publish tab (camera, screen or Test Source) and a Watch tab (player)                                                                                  |
+| `apps/collector`       | the CMCD collector: a standalone MOQT endpoint writing to ClickHouse ([README](../apps/collector/README.md))                                                             |
+| `packages/msf`         | the catalog fields the library's model lacks (publish tracks, init data, version) and MSF URLs                                                                           |
+| `packages/media`       | browser MOQT media: CMAF muxers, relay connection, catalog subscription, player, live-edge buffer, publish pipeline                                                      |
+| `packages/cmcd`        | CMCD encoder, reporter, reporting session (one publish track per target) and player metrics                                                                              |
+| `deploy`               | the local stack (ClickHouse, Grafana), the production stack ([deployment](deployment.md)), and Vector and the relay collectors ([relay collectors](relay-collectors.md)) |
+| `dev/conformance/cmcd` | report validation vectors both receivers are tested against ([conformance](conformance.md))                                                                              |
+| `vendor/moqtail`       | MOQtail, pinned (submodule): the TypeScript library, the Rust library and the relay                                                                                      |
 
 `apps/web` began as a copy of MOQtail's `apps/client-js`. Run every command from the repository
 root; the [README](../README.md#run-it) sets up and starts the local stack.
