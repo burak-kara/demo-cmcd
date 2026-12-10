@@ -49,7 +49,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE (sta IS NULL OR sta != 'q')"
+          "rawSql": "SELECT count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE (sta IS NULL OR sta != 'q')"
         }
       ],
       "fieldConfig": {
@@ -93,7 +93,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sta AS state, count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE (sta IS NULL OR sta != 'q')\nGROUP BY state\nORDER BY sessions DESC, state"
+          "rawSql": "SELECT sta AS state, count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE (sta IS NULL OR sta != 'q')\nGROUP BY state\nORDER BY sessions DESC, state"
         }
       ],
       "fieldConfig": {
@@ -233,7 +233,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT round(avg(msd)) AS mean, round(stddevPop(msd)) AS std, count() AS sessions\nFROM (\n  SELECT argMax(msd, (ts, data.sn)) AS msd\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE msd IS NOT NULL"
+          "rawSql": "SELECT round(avg(msd)) AS mean, round(stddevPop(msd)) AS std, count() AS sessions\nFROM (\n  SELECT argMax(msd, (ts, data.sn)) AS msd\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nWHERE msd IS NOT NULL"
         }
       ],
       "fieldConfig": {
@@ -290,7 +290,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sum(bsa) AS rebuffers, sum(bsda) AS \"rebuffer time\"\nFROM (\n  SELECT argMax(bsa, (ts, data.sn)) AS bsa, argMax(bsda, (ts, data.sn)) AS bsda\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)"
+          "rawSql": "SELECT sum(bsa) AS rebuffers, sum(bsda) AS \"rebuffer time\"\nFROM (\n  SELECT argMax(bsa, (ts, data.sn)) AS bsa, argMax(bsda, (ts, data.sn)) AS bsda\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at)\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)"
         }
       ],
       "fieldConfig": {
@@ -347,7 +347,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT m.1 AS metric, round(avg(m.2)) AS mean, round(stddevPop(m.2)) AS std, count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta,\n    argMax(bl, (ts, data.sn)) AS bl,\n    argMax(ltc, (ts, data.sn)) AS ltc,\n    argMax(mtp, (ts, data.sn)) AS mtp,\n    argMax(br, (ts, data.sn)) AS br\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nARRAY JOIN [('bl, buffer length (ms)', bl), ('ltc, latency (ms)', ltc), ('mtp, measured throughput (kbps)', mtp), ('br, encoded bitrate (kbps)', br)] AS m\nWHERE (sta IS NULL OR sta != 'q') AND m.2 IS NOT NULL\nGROUP BY metric\nORDER BY metric"
+          "rawSql": "SELECT m.1 AS metric, round(avg(m.2)) AS mean, round(stddevPop(m.2)) AS std, count() AS sessions\nFROM (\n  SELECT argMax(sta, (ts, data.sn)) AS sta,\n    argMax(bl, (ts, data.sn)) AS bl,\n    argMax(ltc, (ts, data.sn)) AS ltc,\n    argMax(mtp, (ts, data.sn)) AS mtp,\n    argMax(br, (ts, data.sn)) AS br\n  FROM cmcd.records\n  WHERE received_at > now64(3) - INTERVAL 20 SECOND\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n  GROUP BY namespace, player, sid\n)\nARRAY JOIN [('bl, buffer length (ms)', bl), ('ltc, latency (ms)', ltc), ('mtp, measured throughput (kbps)', mtp), ('br, encoded bitrate (kbps)', br)] AS m\nWHERE (sta IS NULL OR sta != 'q') AND m.2 IS NOT NULL\nGROUP BY metric\nORDER BY metric"
         }
       ],
       "fieldConfig": {
@@ -393,7 +393,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT received_at AS time, leftUTF8(if(sid = '', player, sid), 8) AS session, sta\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND sta IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY time"
+          "rawSql": "SELECT received_at AS time, leftUTF8(if(sid = '', player, sid), 8) AS session, sta\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND sta IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -522,7 +522,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT any(label) AS session,\n  round(100 * sum(rebuffered) / dateDiff('millisecond', min(ts), max(ts)), 2) AS ratio\nFROM (\n  SELECT ts, namespace, player, sid, leftUTF8(if(sid = '', player, sid), 8) AS label,\n    greatest(bsda - lagInFrame(bsda) OVER (PARTITION BY namespace, player, sid ORDER BY ts, data.sn\n      ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 0) AS rebuffered\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at) AND bsda IS NOT NULL\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n)\nGROUP BY namespace, player, sid\nHAVING max(ts) > min(ts)\nORDER BY ratio DESC, session"
+          "rawSql": "SELECT any(label) AS session,\n  round(100 * sum(rebuffered) / dateDiff('millisecond', min(ts), max(ts)), 2) AS ratio\nFROM (\n  SELECT ts, namespace, player, sid, leftUTF8(if(sid = '', player, sid), 8) AS label,\n    greatest(bsda - lagInFrame(bsda) OVER (PARTITION BY namespace, player, sid ORDER BY ts, data.sn\n      ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 0) AS rebuffered\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at) AND bsda IS NOT NULL\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n)\nGROUP BY namespace, player, sid\nHAVING max(ts) > min(ts)\nORDER BY ratio DESC, session"
         }
       ],
       "fieldConfig": {
@@ -599,7 +599,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(ltc) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND ltc IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(ltc) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND ltc IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -640,7 +640,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, sum(dropped) AS dropped\nFROM (\n  SELECT received_at, namespace, player, sid,\n    greatest(data.dfa - lagInFrame(data.dfa) OVER (PARTITION BY namespace, player, sid ORDER BY ts, data.sn\n      ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 0) AS dropped\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at) AND data.dfa IS NOT NULL\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, sum(dropped) AS dropped\nFROM (\n  SELECT received_at, namespace, player, sid,\n    greatest(data.dfa - lagInFrame(data.dfa) OVER (PARTITION BY namespace, player, sid ORDER BY ts, data.sn\n      ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 0) AS dropped\n  FROM cmcd.records\n  WHERE $__timeFilter(received_at) AND data.dfa IS NOT NULL\n    AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n    AND target = '${target}'\n    AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n    AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\n)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -700,7 +700,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(bl) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND bl IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(bl) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND bl IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -741,7 +741,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(mtp) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND mtp IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(mtp) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND mtp IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -782,7 +782,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(br) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND br IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(br) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND br IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -823,7 +823,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(if(mapContains(data.pb, 'v'), data.pb['v'], arraySum(mapValues(data.pb)))) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND notEmpty(data.pb)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, any(leftUTF8(if(sid = '', player, sid), 8)) AS session, avg(if(mapContains(data.pb, 'v'), data.pb['v'], arraySum(mapValues(data.pb)))) AS value\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND notEmpty(data.pb)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, namespace, player, sid\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -877,13 +877,50 @@
       }
     },
     {
+      "id": 24,
+      "type": "table",
+      "title": "Reports per relay",
+      "description": "One row per relay that pushed records (target relay), whatever Target is set to: a relay machine whose collector stops reporting shows an old last report.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "cmcd-clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "cmcd-clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT\n  relay,\n  uniqExact(sid) AS sessions,\n  count() AS records,\n  max(received_at) AS \"last report\"\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = 'relay'\nGROUP BY relay\nORDER BY relay"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
       "id": 21,
       "type": "row",
       "title": "Events",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 62,
         "w": 24,
         "h": 1
       },
@@ -900,7 +937,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 63,
         "w": 12,
         "h": 8
       },
@@ -914,7 +951,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time, event, count() AS records\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND event IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, event\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time, event, count() AS records\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND event IS NOT NULL\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time, event\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -959,7 +996,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 57,
+        "y": 63,
         "w": 12,
         "h": 8
       },
@@ -973,7 +1010,7 @@
           "editorType": "sql",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT $__timeInterval(received_at) AS time,\n  100 * uniqExactIf(namespace, player, sid, ifNull(data.bg, false)) / uniqExact(namespace, player, sid) AS backgrounded\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time\nORDER BY time"
+          "rawSql": "SELECT $__timeInterval(received_at) AS time,\n  100 * uniqExactIf(namespace, player, sid, ifNull(data.bg, false)) / uniqExact(namespace, player, sid) AS backgrounded\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nGROUP BY time\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -1015,7 +1052,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 71,
         "w": 24,
         "h": 7
       },
@@ -1029,7 +1066,7 @@
           "editorType": "sql",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT received_at AS time, namespace, leftUTF8(if(sid = '', player, sid), 8) AS session, arrayStringConcat(data.ec, ', ') AS ec, event, sta\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND notEmpty(data.ec)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY received_at DESC\nLIMIT 500"
+          "rawSql": "SELECT received_at AS time, namespace, leftUTF8(if(sid = '', player, sid), 8) AS session, arrayStringConcat(data.ec, ', ') AS ec, event, sta\nFROM cmcd.records\nWHERE $__timeFilter(received_at) AND notEmpty(data.ec)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY received_at DESC\nLIMIT 500"
         }
       ],
       "fieldConfig": {
@@ -1044,7 +1081,7 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 78,
         "w": 24,
         "h": 1
       },
@@ -1074,7 +1111,7 @@
               "editorType": "sql",
               "format": 1,
               "queryType": "table",
-              "rawSql": "SELECT received_at, namespace, player, sid, event, sta, bl, br, mtp, ltc, msd, data\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY received_at DESC\nLIMIT 500"
+              "rawSql": "SELECT received_at, namespace, player, sid, event, sta, bl, br, mtp, ltc, msd, data\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\n  AND $__conditionalAll(if(sid = '', player, sid) IN (${session:singlequote}), $session)\nORDER BY received_at DESC\nLIMIT 500"
             }
           ],
           "fieldConfig": {
@@ -1110,6 +1147,30 @@
         "options": []
       },
       {
+        "name": "relay",
+        "label": "Relay",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "cmcd-clickhouse"
+        },
+        "query": {
+          "refId": "relay",
+          "queryType": "sql",
+          "rawSql": "SELECT DISTINCT relay\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\n  AND relay != ''\nORDER BY relay"
+        },
+        "definition": "SELECT DISTINCT relay\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\n  AND relay != ''\nORDER BY relay",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": ["All"],
+          "value": ["$__all"]
+        },
+        "sort": 0,
+        "description": "The relay that pushed the records (the collector's --relay-name). Empty for the Collector target."
+      },
+      {
         "name": "namespace",
         "label": "Namespace",
         "type": "query",
@@ -1120,9 +1181,9 @@
         "query": {
           "refId": "namespace",
           "queryType": "sql",
-          "rawSql": "SELECT DISTINCT namespace\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\nORDER BY namespace"
+          "rawSql": "SELECT DISTINCT namespace\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\nORDER BY namespace"
         },
-        "definition": "SELECT DISTINCT namespace\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\nORDER BY namespace",
+        "definition": "SELECT DISTINCT namespace\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\nORDER BY namespace",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -1143,9 +1204,9 @@
         "query": {
           "refId": "session",
           "queryType": "sql",
-          "rawSql": "SELECT if(sid = '', player, sid) AS id, leftUTF8(id, 8) AS label\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\nGROUP BY id\nORDER BY max(received_at) DESC"
+          "rawSql": "SELECT if(sid = '', player, sid) AS id, leftUTF8(id, 8) AS label\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\nGROUP BY id\nORDER BY max(received_at) DESC"
         },
-        "definition": "SELECT if(sid = '', player, sid) AS id, leftUTF8(id, 8) AS label\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\nGROUP BY id\nORDER BY max(received_at) DESC",
+        "definition": "SELECT if(sid = '', player, sid) AS id, leftUTF8(id, 8) AS label\nFROM cmcd.records\nWHERE $__timeFilter(received_at)\n  AND $__conditionalAll(namespace IN (${namespace:singlequote}), $namespace)\n  AND target = '${target}'\n  AND $__conditionalAll(relay IN (${relay:singlequote}), $relay)\nGROUP BY id\nORDER BY max(received_at) DESC",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
