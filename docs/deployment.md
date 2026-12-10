@@ -74,7 +74,7 @@ At first start:
    `cmcd` database and table, and subscribes to the relay. It logs:
 
    ```text
-   cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https:// from https://<CMCD_HOST>), namespace prefix /cmcd, storing in http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev
+   cmcd-collector/0.1.0+<commit> listening on UDP port 4443 (WebTransport https:// from https://<CMCD_HOST>), namespace prefix /cmcd, writing to http://clickhouse:8123, subscribing to relay moqt://relay.moqtail.dev (relay column "relay.moqtail.dev:443")
    ```
 
 Every `docker compose` command for this stack needs `--env-file deploy/.env.production`:

@@ -14,6 +14,7 @@
 
 mod admission;
 mod config;
+mod json_lines;
 mod record;
 mod relay;
 mod session;
@@ -99,26 +100,46 @@ impl LogThrottle {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-  tracing_subscriber::fmt()
-    .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-    .init();
   let cli = Cli::parse();
+  let logs = tracing_subscriber::fmt()
+    .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
+  // With --stdout, one thread writes every line, records and logs.
+  let mut stdout = None;
+  if cli.stdout {
+    let (output, failure) =
+      json_lines::Output::start(std::io::stdout()).context("starting the stdout thread")?;
+    logs
+      .event_format(json_lines::AppLines)
+      .with_writer(output.clone())
+      .init();
+    stdout = Some((output, failure));
+  } else {
+    logs.init();
+  }
 
-  let password = std::env::var("CMCD_CLICKHOUSE_PASSWORD").unwrap_or_default();
-  let server = clickhouse::Client::default()
-    .with_url(&cli.clickhouse_url)
-    .with_user(&cli.clickhouse_user)
-    .with_password(password);
-  sink::apply_schema(&server)
-    .await
-    .with_context(|| format!("applying the schema on {}", cli.clickhouse_url))?;
   let (sink, rows) = Sink::new(sink::QUEUE_CAPACITY);
   let (stop_writer, shutdown) = oneshot::channel();
-  let writer = tokio::spawn(sink::run_writer(
-    server.with_database(sink::DATABASE),
-    rows,
-    shutdown,
-  ));
+  let mut stdout_failure = None;
+  let (writer, destination) = if let Some((output, failure)) = stdout {
+    stdout_failure = Some(failure);
+    let writer = tokio::spawn(json_lines::run_writer(output, rows, shutdown));
+    (writer, "stdout as JSON lines".to_string())
+  } else {
+    let password = std::env::var("CMCD_CLICKHOUSE_PASSWORD").unwrap_or_default();
+    let server = clickhouse::Client::default()
+      .with_url(&cli.clickhouse_url)
+      .with_user(&cli.clickhouse_user)
+      .with_password(password);
+    sink::apply_schema(&server)
+      .await
+      .with_context(|| format!("applying the schema on {}", cli.clickhouse_url))?;
+    let writer = tokio::spawn(sink::run_writer(
+      server.with_database(sink::DATABASE),
+      rows,
+      shutdown,
+    ));
+    (writer, cli.clickhouse_url.clone())
+  };
 
   // The player route's endpoint and its loaded certificate; none when relay only.
   let mut listener = if cli.relay_only {
@@ -164,14 +185,14 @@ async fn main() -> Result<()> {
   };
   let mut sigterm = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
   info!(
-    "{} {}, namespace prefix {}, storing in {}{}",
+    "{} {}, namespace prefix {}, writing to {}{}",
     env!("CMCD_COLLECTOR_VERSION"),
     match listener {
       Some(_) => format!("listening on UDP port {} ({transports})", cli.port),
       None => "relay only, no listening port".to_string(),
     },
     cli.namespace_prefix.to_utf8_path(),
-    cli.clickhouse_url,
+    destination,
     cli
       .relay_url
       .as_ref()
@@ -180,7 +201,7 @@ async fn main() -> Result<()> {
       .unwrap_or_default(),
   );
 
-  // Set when the relay task ends on its own: it runs until told to stop, so that is a failure.
+  // Set when the relay task or the stdout thread ends on its own: both run until shutdown.
   let mut failure = None;
   loop {
     tokio::select! {
@@ -199,6 +220,14 @@ async fn main() -> Result<()> {
         };
         error!("{e:#}, exiting");
         failure = Some(e);
+        break;
+      }
+      // The stdout thread reported the error on stderr; nothing can be logged any more.
+      ended = stdout_failed(stdout_failure.as_mut()) => {
+        failure = Some(match ended {
+          Ok(e) => anyhow::Error::new(e).context("writing to stdout"),
+          Err(_) => anyhow::anyhow!("the stdout thread stopped"),
+        });
         break;
       }
       incoming = accept_next(listener.as_ref().map(|(endpoint, _)| endpoint)) => {
@@ -231,12 +260,22 @@ async fn main() -> Result<()> {
   let _ = stop_writer.send(());
   match tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, writer).await {
     Ok(Ok(())) => {}
-    Ok(Err(e)) => error!("ClickHouse writer failed, queued CMCD records dropped: {e}"),
+    Ok(Err(e)) => error!("record writer failed, queued CMCD records dropped: {e}"),
     Err(_) => {
       warn!("queued CMCD records not written within {SHUTDOWN_FLUSH_TIMEOUT:?}, dropped")
     }
   }
   failure.map_or(Ok(()), Err)
+}
+
+/// The stdout thread's failure. Without `--stdout`, never ready.
+async fn stdout_failed(
+  failure: Option<&mut oneshot::Receiver<std::io::Error>>,
+) -> Result<std::io::Error, oneshot::error::RecvError> {
+  match failure {
+    Some(failure) => failure.await,
+    None => std::future::pending().await,
+  }
 }
 
 /// The relay task's end. Without a relay, never ready.
