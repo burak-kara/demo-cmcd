@@ -26,8 +26,7 @@ handled in this repo, and listed in `docs/known-limitations.md`.
 
 The standards are MOQT draft-22, MSF-01, CMSF-01 for the CMAF media, CTA-5004-B and the CMCD
 event timeline draft. The local docs (the standards, the open work, past mistakes and the review
-decisions to keep, MOQtail's own bugs) are not in git: `CLAUDE.local.md` lists them. Read it at
-session start.
+decisions to keep, MOQtail's own bugs) are not in git: `CLAUDE.local.md` lists them.
 
 ## Conventions
 
@@ -43,7 +42,7 @@ session start.
   (`.claude/skills/*/SKILL.md`, `.claude/agents/*.md`).
 - Prettier: the root config (`semi: false`, width 120) applies to `packages/*`; `apps/web`
   has its own (`semi: true`, width 100, `arrowParens: avoid`). `npm run format` checks every
-  file, the untracked scratch below included: check yours with `npx prettier --check <files>`
+  file, the local docs in `docs/` included: check yours with `npx prettier --check <files>`
   and fix them with `--write`.
 - Package tests: in-source (`import.meta.vitest`) for units, `test/*.test.ts` for suites with
   fakes or a DOM (`// @vitest-environment happy-dom`). `apps/web` tests are `src/**/*.test.ts`
@@ -51,8 +50,7 @@ session start.
 - Log through moqtail's `logger`.
 - Rust uses 2-space indentation (`rustfmt.toml`); clippy runs with `-D warnings`.
 - Conventional commits (`type(scope): subject`), signed off (`git commit -s`), hooks on, never
-  `--no-verify`. No AI attribution lines (`Co-Authored-By: Claude`, `Claude-Session`,
-  `Generated with Claude`): the repository is public.
+  `--no-verify`. No AI attribution lines: the repository is public.
 - Stage by explicit path. Never `git add -A`, `git add .`, `git commit -a`, `git stash` or
   `git reset --hard`: the checkout holds untracked local scratch (`.remember/`, `.superpowers/`).
   Before committing, check that `git diff --cached --name-only` lists only your paths.
@@ -68,7 +66,7 @@ session start.
 ## Commands
 
 - `npm ci && npm run setup` builds the pinned moqtail TypeScript library; then `npm run build`,
-  `npm test`. `/ci-local` runs every CI check locally.
+  `npm test`.
 - `cargo test`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check`.
 - Three collector tests are `#[ignore]`d: the ClickHouse round trip and the users' privilege limits
   (compose stack up), and the relay route load test (a relay running); `apps/collector/README.md`,
@@ -81,33 +79,21 @@ session start.
   compose creates the users with the default passwords (`cmcd`), and the collector cannot log in.
 - End-to-end (hidden tabs, CMCD in ClickHouse): `/e2e-hidden` runs `dev/e2e/hidden-viewer.mjs`
   with the relay, collector, vite and a throwaway Chrome.
-- Production stack: every `docker compose -f deploy/compose.prod.yaml …` command needs
-  `--env-file deploy/.env.production` (required variables). On a remote host, `scp` a script and
+- Production stack: `docs/deployment.md`. On a remote host, `scp` a script and
   run it with `</dev/null`: `docker compose exec -T` in `ssh host bash -s < script` reads the
   rest of the script as its stdin.
-- E2E against a deployment: `APP_URL=https://<CMCD_HOST>/ COLLECTOR_URL=moqt://<CMCD_HOST>`
-  (the collector refuses other origins, vite included), and a throwaway Chrome without
+- E2E against a deployment (`docs/deployment.md`): run the throwaway Chrome without
   `--webtransport-developer-mode`, so the real certificate is checked.
 - Stop test servers by the PID recorded at start (`$!`), never by port.
 
 ## Claude Code setup
 
-- `.claude/hooks/guard.sh` blocks edits under `vendor/` and the forbidden git commands above.
-- `.claude/hooks/after-edit.sh` runs prettier on each edited file and fails when a file that needs
-  the license header lacks it.
-- `scripts/git-hooks/commit-msg` checks the subject (conventional, at most 72 characters) and the
-  sign-off, and refuses AI attribution lines. `scripts/git-hooks/pre-commit` refuses staged paths
-  and lines that name a local doc: the names come from the "Local docs" block of the local
-  exclude file (`git rev-parse --git-path info/exclude`), never from a tracked file. Turn them on
-  once per clone: `git config core.hooksPath scripts/git-hooks`.
-- `cmcd-spec-reviewer` (`.claude/agents/`) reviews CMCD changes against the standards: run it on
-  changes to `packages/cmcd`, `apps/collector`, `dev/conformance/` or the hooks in
-  `apps/web/src/hooks/`.
+- Git hooks in `scripts/git-hooks/`: turn them on once per clone with
+  `git config core.hooksPath scripts/git-hooks`. `pre-commit` takes the local doc names it
+  refuses from the "Local docs" block of `.git/info/exclude`, never from a tracked file.
 
 ## Rules
 
-- Target long-term maintainability: no hacks, no workarounds, no shortcuts. If a task is hard, ask for help or a design review.
-- Follow the best practices of each language: idiomatic Rust, idiomatic TypeScript, idiomatic Preact. Avoid mixing paradigms (e.g., don't use `async/await` in Rust if the rest of the code uses `futures` combinators).
-- Write clean, readable, and maintainable code.
+- If a task is hard, ask for a design review.
 - CMCD must report what the viewer sees: never alter or suppress reports to hide a pause or a stall.
 - Answer in `ASD-STE100` style: short, clear, complete, and correct. Avoid verbosity, repetition, and speculation.
